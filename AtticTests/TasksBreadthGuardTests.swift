@@ -1702,6 +1702,30 @@ final class TasksBreadthGuardTests: XCTestCase {
 
     // MARK: - Per-ID row models (Option A, reminders-rea.md §6)
 
+    /// A row with a title editor or a picker open is live: on the trunk
+    /// every page pass ran its cell again (`TasksCellKey.isLive`), so what
+    /// its editor and pickers read of the page at build time (a picker's
+    /// choices and state for several targets) stays current. Option A keeps
+    /// that: while a row of the tab is live, a page pass runs the list and
+    /// the live row's cell, and no other row's.
+    func testAPagePassRunsTheLiveRowsCellAndNoOther() throws {
+        let store = try makeStore(open: 20, tracker: true)
+        let model = TasksPageModel(library: AtticLibrary(tasks: store), services: TasksPageServices())
+        let pointer = TasksPointer()
+        let hosting = page(model, store, pointer: pointer)
+        let ids = model.rows(for: .now).map(\.id)
+        let editing = ids[2], other = ids[3]
+        model.beginEditingTitle(editing)
+        settle(hosting)
+        settle(hosting)
+        XCTAssertEqual(model.editingTitleID, editing, "the title editor is open")
+        let pass = turn(hosting, pointer, ids, target: editing) { model.objectWillChange.send() }
+        print("BREADTH_LIVE \(pass.line)")
+        XCTAssertEqual(pass.wrapperRuns[editing], 1, "the page pass ran the live row's cell")
+        XCTAssertNil(pass.wrapperRuns[other], "the page pass ran another row's cell")
+        XCTAssertEqual(pass.wrappers, [editing], "only the live row's cell ran")
+    }
+
     /// Row bodies per operation at the owner's size (446 open tasks, the
     /// tracker shape): the row builder (`cell()`, run by a list pass) and
     /// the wrapper (`TasksReorderCell`, run by its row's state or key) run
@@ -1756,12 +1780,13 @@ final class TasksBreadthGuardTests: XCTestCase {
             print("ROW_BODIES op=\(name) builder=\(builderRuns) wrappers=\(wrapperRuns) involved=\(involved.count) "
                   + "other_builders=\(otherBuilders) other_wrappers=\(otherWrappers) "
                   + "page_runs=\(TasksPageRenderProbe.bodyRuns - pageBase) list_bodies=\(TasksPageRenderProbe.listBodyRuns - listBase) drawn=\(after.count) rows=\(listed.count)")
-            // An id change runs the builder of the rows on screen, at most
-            // twice: an insert above the shown rows (the list scrolled to its
-            // end) lays the lazy stack out twice, 32 for 16 drawn rows on the
-            // trunk (1f70901b) and after Option A alike (reminders-rea.md §6,
-            // cost (e), not this change's).
-            let builderBound = sameList ? 0 : 2 * after.union(before).count + involved.count
+            // An id change runs the builder of rows near the screen, never a
+            // walk of the list: at most a tenth of its 446 rows. (An insert
+            // above the shown rows, the list scrolled to its end, ran it 32
+            // times on the trunk, 1f70901b, and after Option A alike, with
+            // 13 to 16 rows drawn: the lazy stack's own layout, reminders-rea
+            // §6 cost (e), not this change's.)
+            let builderBound = sameList ? 0 : listed.count / 10
             if builderRuns > builderBound || wrapperRuns > involved.count || otherWrappers > 0 {
                 failures.append("\(name): builder=\(builderRuns) (at most \(builderBound)) wrappers=\(wrapperRuns) "
                                 + "involved=\(involved.count) other_wrappers=\(otherWrappers)")

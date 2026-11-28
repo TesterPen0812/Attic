@@ -1765,7 +1765,8 @@ struct TasksPage: View {
                 ? model.listSearchCount(for: tab).map { TasksListBodyKey.SearchCount(matches: $0.matches, total: $0.total) } : nil,
             elsewhere: !query.isEmpty && (!sections.open.isEmpty || showsEmpty) ? model.searchMatchesElsewhere(from: tab) : [],
             offersLater: tab == .now && showsEmpty ? model.offersLater : false,
-            cells: cellContext(tab: tab, drawn: drawn))
+            cells: cellContext(tab: tab, drawn: drawn),
+            live: model.editingTitleID != nil || metaPopover?.tab == tab ? TasksListLiveRow() : nil)
         return ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 TasksListBody(key: listKey) { key in listRows(key) }
@@ -4135,6 +4136,15 @@ struct TasksListBodyKey: Equatable {
     let elsewhere: [TasksElsewhereCount]
     let offersLater: Bool
     let cells: TasksListCellContext
+    /// A row has its title editor or a picker open: every page pass runs
+    /// the list, and so the live row's cell (`TasksCellKey.isLive`), as on
+    /// the trunk; what its editor and pickers read of the page stays current.
+    let live: TasksListLiveRow?
+}
+
+/// Never equal (`TasksListBodyKey.live`).
+struct TasksListLiveRow: Equatable {
+    static func == (lhs: Self, rhs: Self) -> Bool { false }
 }
 
 /// Where the page reaches each tab's list target: one `FocusState<Bool>`
