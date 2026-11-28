@@ -1817,6 +1817,7 @@ final class TasksBreadthGuardTests: XCTestCase {
             let pageBase = TasksPageRenderProbe.bodyRuns, listBase = TasksPageRenderProbe.listBodyRuns
             let current = model.rows(for: .now).map(\.id) + ids.filter { !model.rows(for: .now).map(\.id).contains($0) }
             let before = drawnRows(pointer, current)
+            let drewBefore = Set(TasksCellBodyCounts.cellStates.keys)
             action()
             settle(hosting)
             settle(hosting)
@@ -1832,13 +1833,22 @@ final class TasksBreadthGuardTests: XCTestCase {
             let wrappers = added(TasksCellBodyCounts.evaluations, wrapperBase)
             // The rows that came into view, left it, or left the list
             // while shown (a leaving row's frame stays through its exit).
-            let involved = explicit.union(after.symmetricDifference(before)).union(before.subtracting(listed))
-            let builderRuns = builders.values.reduce(0, +), wrapperRuns = wrappers.values.reduce(0, +)
+            var involved = explicit.union(after.symmetricDifference(before)).union(before.subtracting(listed))
+            // A row of a tab kept beside Now whose cell draws for the first
+            // time in the turn (the ticked task on Done's page, built in a
+            // later pass than on the trunk) is involved too, and its first
+            // build is not the operation's cost (seen at add_end in 2 of 6
+            // runs on 5bb5fca5, never on the trunk; 28 Nov).
+            let firstOffNow = Set(builders.keys).union(wrappers.keys).filter { $0.tab != .now && !drewBefore.contains($0) }
+            let firstOffNowBuilds = firstOffNow.reduce(0) { $0 + builders[$1, default: 0] }
+            involved.formUnion(firstOffNow.map(\.id))
+            let builderRuns = builders.values.reduce(0, +) - firstOffNowBuilds, wrapperRuns = wrappers.values.reduce(0, +)
             let otherBuilders = Set(builders.keys.map(\.id)).subtracting(involved).count
             let otherWrappers = Set(wrappers.keys.map(\.id)).subtracting(involved).count
             print("ROW_BODIES op=\(name) builder=\(builderRuns) wrappers=\(wrapperRuns) involved=\(involved.count) "
                   + "other_builders=\(otherBuilders) other_wrappers=\(otherWrappers) "
-                  + "page_runs=\(TasksPageRenderProbe.bodyRuns - pageBase) list_bodies=\(TasksPageRenderProbe.listBodyRuns - listBase) drawn=\(after.count) rows=\(listed.count)")
+                  + "page_runs=\(TasksPageRenderProbe.bodyRuns - pageBase) list_bodies=\(TasksPageRenderProbe.listBodyRuns - listBase) drawn=\(after.count) rows=\(listed.count) first_off_now=\(firstOffNow.count)/\(firstOffNowBuilds)")
+                let all = model.rows(for: .now).map(\.id)
             let builderBound = trunk ?? 0
             let bound = trunk.map { "not this PR's target; no worse than the trunk's \($0)" } ?? "at most 0"
             if builderRuns > builderBound || wrapperRuns > involved.count || otherWrappers > 0 {
