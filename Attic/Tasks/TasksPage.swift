@@ -1752,7 +1752,7 @@ struct TasksPage: View {
         let showsViewLine = model.showsViewLine(on: tab)
         let showsEmpty = sections.open.isEmpty && sections.groups.isEmpty
         let listKey = TasksListBodyKey(
-            tab: tab, drawn: drawn, entries: model.listSkeleton(for: tab),
+            tab: tab, drawn: drawn, entries: model.listSkeleton(for: tab), statesDropped: model.rowStatesDropped(on: tab),
             doneIDs: tab == .now && model.completedTodayExpanded ? sections.done.map(\.id) : [],
             doneCount: tab == .now ? sections.done.count : 0,
             completedTodayExpanded: model.completedTodayExpanded,
@@ -4112,6 +4112,10 @@ struct TasksListBodyKey: Equatable {
     let tab: TasksTab
     let drawn: Bool
     let entries: [TasksListSkeletonEntry]
+    /// The tab's dropped row states, counted: a row that left and came back
+    /// between two frames has the same entry, but its cell must leave the
+    /// dropped state for the row's new one (`TasksPageModel.rowStateDrops`).
+    let statesDropped: UInt64
     /// Now's rows finished today, while "Completed today" is open.
     let doneIDs: [UUID]
     let doneCount: Int

@@ -502,6 +502,13 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     /// list. One entry per (tab, id): a task's physical replicas (one UUID)
     /// are one row in the list, so one state.
     private var rowStates: [TasksTab: [UUID: TasksRowState]] = [:]
+    /// Each tab's row states dropped so far, counted. A mounted cell takes
+    /// its state only when the list body runs, and the body runs only when
+    /// its key changes, so the count is in the key (`TasksListBodyKey`): a
+    /// row that leaves and comes back before a frame lists the same ids,
+    /// but its cell still holds the dropped state and must take the new one
+    /// (PR 92 review, Fable finding 1).
+    private var rowStateDrops: [TasksTab: UInt64] = [:]
     /// Each tab's list builds (`keep`, Done's days), counted, and the build
     /// its row states were last brought up to. A list read only builds and
     /// counts; it never writes a row state (PR 48 round 3: a read can run in
@@ -1250,6 +1257,9 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     /// The list's entries as its body lays them out: ids and headers only
     /// (`TasksListSkeletonEntry`).
     func listSkeleton(for tab: TasksTab) -> [TasksListSkeletonEntry] { cached(tab).skeleton }
+
+    /// How many of the tab's row states were dropped (`rowStateDrops`).
+    func rowStatesDropped(on tab: TasksTab) -> UInt64 { rowStateDrops[tab, default: 0] }
 
     /// A listed row and its selection run, by id (a cell building for the
     /// first time, or again after its list's body changed): the list as
@@ -4179,6 +4189,7 @@ extension TasksPageModel {
             state.apply(derivedRowState(row.id, tab: tab, row: row, run: list.run(row.id)))
             kept[row.id] = state
         }
+        if kept.count < states.count { rowStateDrops[tab, default: 0] &+= 1 }
         rowStates[tab] = kept
         queueRowStateCheck()
     }
