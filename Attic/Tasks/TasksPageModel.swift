@@ -143,6 +143,40 @@ struct TasksDateListEntry: Identifiable {
     }
 }
 
+/// One entry of a list as the list's body lays it out (Option A,
+/// reminders-rea.md §6): a row's id, or a date header, and no field of a
+/// task. A row's cell looks its row up by id (`TasksPageModel.listRow`)
+/// and redraws from its own state, so an edit that moves no row and no
+/// header leaves every entry equal and the list's body is not run.
+struct TasksListSkeletonEntry: Identifiable, Equatable {
+    /// What a header entry draws.
+    struct Header: Equatable {
+        let kind: TasksPanelDesign.GroupKind
+        let title: String
+        let isOverdue: Bool
+        let count: Int
+
+        var showsHeader: Bool { !title.isEmpty }
+    }
+
+    let id: String
+    /// A row's entry: its task's id.
+    let rowID: UUID?
+    let groupKey: String
+    /// A header's entry: its header.
+    let header: Header?
+
+    static func skeleton(_ entries: [TasksDateListEntry]) -> [Self] {
+        entries.map { entry in
+            Self(id: entry.id, rowID: entry.row?.id, groupKey: entry.group.key,
+                 header: entry.row == nil
+                    ? Header(kind: entry.group.kind, title: entry.group.title, isOverdue: entry.group.isOverdue,
+                             count: entry.group.ids.count)
+                    : nil)
+        }
+    }
+}
+
 /// A list as the page shows it: the open rows (with any finished row still
 /// held in place), and on Now the rows finished today, which show under
 /// "Completed today" when it is open.
@@ -1059,6 +1093,10 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         var selectedForRuns: Set<UUID>?
         var expandedForRuns: Set<UUID>?
         var selectionRuns: [UUID: AtticSelectionRun] = [:]
+        /// Each row's place in `rows` (the first replica's), and the
+        /// entries as the list's body lays them out; both made in `keep`.
+        var rowIndex: [UUID: Int] = [:]
+        var skeleton: [TasksListSkeletonEntry] = []
     }
 
     private var rowsCache: [TasksTab: RowsSnapshot] = [:]
@@ -1209,6 +1247,21 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     /// The list's row ids alone (the pager tells a tab's host when they move).
     func listIDs(for tab: TasksTab) -> [UUID] { cached(tab).ids }
 
+    /// The list's entries as its body lays them out: ids and headers only
+    /// (`TasksListSkeletonEntry`).
+    func listSkeleton(for tab: TasksTab) -> [TasksListSkeletonEntry] { cached(tab).skeleton }
+
+    /// A listed row and its selection run, by id (a cell building for the
+    /// first time, or again after its list's body changed): the list as
+    /// built now, not as the body last laid it out.
+    func listRow(_ id: UUID, on tab: TasksTab) -> (row: TasksListRow, run: AtticSelectionRun)? {
+        let runs = listSnapshot(for: tab).selectionRuns
+        guard let snapshot = rowsCache[tab], let index = snapshot.rowIndex[id], snapshot.rows.indices.contains(index) else {
+            return nil
+        }
+        return (snapshot.rows[index], runs[id] ?? .single)
+    }
+
     /// File-drag hover uses the current snapshot's membership; it never
     /// walks the task list just because the pointer moved.
     func eligibleRowIDs(for tab: TasksTab) -> Set<UUID> { cached(tab).eligibleIDs }
@@ -1258,7 +1311,10 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         return keep(builtRows(tab, key: key), for: tab)
     }
 
-    private func keep(_ snapshot: RowsSnapshot, for tab: TasksTab) -> RowsSnapshot {
+    private func keep(_ built: RowsSnapshot, for tab: TasksTab) -> RowsSnapshot {
+        var snapshot = built
+        snapshot.rowIndex = Dictionary(snapshot.rows.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        snapshot.skeleton = TasksListSkeletonEntry.skeleton(snapshot.entries)
         rowsCache[tab] = snapshot
         rowsChangedSinceBuild[tab] = nil
         rowsChangeUnknown.remove(tab)

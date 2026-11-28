@@ -755,6 +755,11 @@ final class TasksBreadthGuardTests: XCTestCase {
     /// now reaches the rows before its call returns (the test below). The
     /// seam keeps a change nothing announces: the day moves, no day-change
     /// notification is posted, and a pass runs.
+    ///
+    /// Option A: a pass runs a row's cell only when what is the same for
+    /// every row changes (or the cell has not drawn its state's latest
+    /// value), so the seam's pass also changes the tag colours; without
+    /// that, the frame draws no row behind its list (the test after this).
     func testAFrameLaidOutBeforeTheSyncCostsOneLateFrameAndNoCrash() throws {
         let start = Date()
         let clock = Clock(now: start)
@@ -764,13 +769,15 @@ final class TasksBreadthGuardTests: XCTestCase {
         let store = try makeStore(open: 6, due: due)
         let model = TasksPageModel(library: AtticLibrary(tasks: store), services: services)
         let pointer = TasksPointer()
-        let hosting = page(model, store, pointer: pointer)
+        let palette = PaletteBox()
+        let hosting = page(model, store, pointer: pointer, palette: palette)
         let id = try XCTUnwrap(model.rows(for: .now).first { $0.due == due }, "the dated row is listed").id
         let row = TasksRowID(tab: .now, id: id)
         XCTAssertNotNil(pointer.frame(for: row), "the row is drawn")
         let before = try XCTUnwrap(TasksCellBodyCounts.cellStates[row]?.row, "the row drew")
         TasksRowStateCounts.reset()
         clock.now = start.addingTimeInterval(2 * 86_400)
+        palette.palette = AtticTagPalette(hues: ["work": .green])
         model.objectWillChange.send()
         hosting.layoutSubtreeIfNeeded()
         hosting.window?.displayIfNeeded()
@@ -800,6 +807,42 @@ final class TasksBreadthGuardTests: XCTestCase {
         }
         XCTAssertTrue(TasksCellBodyCounts.cellStates[row].map { TasksRowStateValue.sameRow($0.row, listed) } == true,
                       "the next frame is right")
+        TasksRowStateCounts.reset()
+    }
+
+    /// Option A: the same seam with nothing the same for every row changed.
+    /// The pass builds the list and runs no row's cell, so no frame draws a
+    /// row behind its list and nothing is late; the queued sync brings the
+    /// row's state up and the row redraws from it alone.
+    func testAFrameLaidOutBeforeTheSyncDrawsNoRowBehindItsList() throws {
+        let start = Date()
+        let clock = Clock(now: start)
+        var services = TasksPageServices()
+        services.now = { clock.now }
+        let due = DueDay(date: start, calendar: services.calendar())
+        let store = try makeStore(open: 6, due: due)
+        let model = TasksPageModel(library: AtticLibrary(tasks: store), services: services)
+        let pointer = TasksPointer()
+        let hosting = page(model, store, pointer: pointer)
+        let id = try XCTUnwrap(model.rows(for: .now).first { $0.due == due }, "the dated row is listed").id
+        let row = TasksRowID(tab: .now, id: id)
+        let before = try XCTUnwrap(TasksCellBodyCounts.cellStates[row]?.row, "the row drew")
+        TasksRowStateCounts.reset()
+        let runs = TasksCellBodyCounts.evaluations[row, default: 0]
+        clock.now = start.addingTimeInterval(2 * 86_400)
+        model.objectWillChange.send()
+        hosting.layoutSubtreeIfNeeded()
+        hosting.window?.displayIfNeeded()
+        XCTAssertEqual(TasksCellBodyCounts.evaluations[row, default: 0], runs, "the frame before the sync ran no row's cell")
+        settle(hosting)
+        settle(hosting)
+        let listed = try XCTUnwrap(model.rows(for: .now).first { $0.id == id })
+        XCTAssertFalse(TasksRowStateValue.sameRow(listed, before), "the day changed the row as listed")
+        XCTAssertEqual(TasksRowStateCounts.lateCatchUps, 0, "no frame drew the row behind its list")
+        XCTAssertEqual(TasksRowStateCounts.writesDuringListRead, 0, "the read in the body wrote no state")
+        XCTAssertTrue(TasksCellBodyCounts.cellStates[row].map { TasksRowStateValue.sameRow($0.row, listed) } == true,
+                      "the row draws its new state")
+        XCTAssertEqual(TasksCellBodyCounts.evaluations[row, default: 0], runs + 1, "the row's cell ran once, for its state")
         TasksRowStateCounts.reset()
     }
 
@@ -1446,6 +1489,8 @@ final class TasksBreadthGuardTests: XCTestCase {
                 model.cellUpdates.objectWillChange.send()
             }
             let edit = builderPasses(hosting) { XCTAssertTrue(model.setPriority(.high, for: [ids[6]]).isApplied) }
+            XCTAssertEqual(TasksCellBodyCounts.leafModels[TasksRowID(tab: .now, id: ids[6])]?.priority, .high,
+                           "n=\(count): the edited row drew its new priority")
             print("ONE_VIEW_TASKS n=\(count) edit_all=\(edit.values.reduce(0, +))")
             print("ONE_VIEW_TASKS n=\(count) drawn=\(drawn.count) click_now=\(click[.now, default: 0]) "
                   + "click_all=\(click.values.reduce(0, +)) arrow_now=\(arrow[.now, default: 0]) arrow_all=\(arrow.values.reduce(0, +))")
@@ -1453,10 +1498,10 @@ final class TasksBreadthGuardTests: XCTestCase {
         }
         let small = try XCTUnwrap(results[83]), large = try XCTUnwrap(results[446])
         XCTAssertEqual(small.drawn, large.drawn, "the same rows on screen at both sizes")
-        // Not a vacuous pass: the edit is a page pass that builds rows (the
-        // model's click and ↓ reach the rows through their states and may
-        // run no page pass at all).
-        XCTAssertGreaterThan(small.edit, 0, "the edit ran the row builder")
+        // Not a vacuous pass: the edited row drew its new priority at both
+        // sizes (above). Option A: an edit that moves no row and no header
+        // runs no list pass, so it runs the row builder at neither size
+        // (on the trunk, 1f70901b: once per drawn row at both).
         XCTAssertEqual(large.edit, small.edit, "an edit ran the row builder \(large.edit) times at 446 tasks against \(small.edit) at 83")
         // The model's click and ↓ reach the rows through their states: no
         // row builder runs at either size (run 45843089944).
@@ -1506,6 +1551,8 @@ final class TasksBreadthGuardTests: XCTestCase {
                     XCTAssertTrue(model.setPriority(result.isEmpty ? .high : .low, for: [target]).isApplied)
                 }
                 let all = ran.values.reduce(0, +)
+                XCTAssertEqual(TasksCellBodyCounts.leafModels[TasksRowID(tab: .now, id: target)]?.priority,
+                               result.isEmpty ? .high : .low, "n=\(count) \(place): the edited row drew its new priority")
                 print("ONE_VIEW_GROUPED n=\(count) \(place) entries=\(model.listSnapshot(for: .now).entries.count) drawn=\(drawn.count) edit_all=\(all)")
                 result[place] = all
                 result[place + "_drawn"] = drawn.count
@@ -1522,7 +1569,6 @@ final class TasksBreadthGuardTests: XCTestCase {
         }
         let small = try XCTUnwrap(results[83]), large = try XCTUnwrap(results[446])
         for place in ["top", "end"] {
-            XCTAssertGreaterThan(small[place, default: 0], 0, "the \(place) edit ran the row builder")
             XCTAssertEqual(small[place + "_drawn"], large[place + "_drawn"], "the same rows on screen at both sizes (\(place))")
             XCTAssertEqual(large[place], small[place],
                            "an edit at the \(place) ran the row builder \(large[place] ?? -1) times at 446 tasks against \(small[place] ?? -1) at 83")
@@ -1576,11 +1622,12 @@ final class TasksBreadthGuardTests: XCTestCase {
             result["click"] = try passes("click") { try hosted.clickRow(ids[3], tab: .now) }
             result["arrow"] = passes("arrow") { hosted.press(String(UnicodeScalar(NSDownArrowFunctionKey)!), keyCode: 125) }
             result["edit"] = passes("edit") { XCTAssertTrue(hosted.model.setPriority(.high, for: [ids[6]]).isApplied) }
+            XCTAssertEqual(TasksCellBodyCounts.leafModels[TasksRowID(tab: .now, id: ids[6])]?.priority, .high,
+                           "n=\(count): the edited row drew its new priority")
             results[count] = result
         }
         let small = try XCTUnwrap(results[83]), large = try XCTUnwrap(results[446])
         XCTAssertEqual(small["drawn"], large["drawn"], "the same rows on screen at both sizes")
-        XCTAssertGreaterThan(small["edit", default: 0], 0, "the edit ran the row builder")
         // The real click and ↓ run the page's body but no row builder.
         XCTAssertEqual([small["click"], small["arrow"], large["click"], large["arrow"]], [0, 0, 0, 0], "a real click or ↓ ran the row builder")
         for name in ["click", "arrow", "edit"] {
@@ -1684,7 +1731,7 @@ final class TasksBreadthGuardTests: XCTestCase {
         // shows when its ids change), never for the list's every row.
         func measure(_ name: String, involved explicit: Set<UUID>, sameList: Bool, _ action: () -> Void) {
             let builderBase = TasksCellBodyCounts.passes, wrapperBase = TasksCellBodyCounts.evaluations
-            let pageBase = TasksPageRenderProbe.bodyRuns
+            let pageBase = TasksPageRenderProbe.bodyRuns, listBase = TasksPageRenderProbe.listBodyRuns
             let current = model.rows(for: .now).map(\.id) + ids.filter { !model.rows(for: .now).map(\.id).contains($0) }
             let before = drawnRows(pointer, current)
             action()
@@ -1708,8 +1755,13 @@ final class TasksBreadthGuardTests: XCTestCase {
             let otherWrappers = Set(wrappers.keys.map(\.id)).subtracting(involved).count
             print("ROW_BODIES op=\(name) builder=\(builderRuns) wrappers=\(wrapperRuns) involved=\(involved.count) "
                   + "other_builders=\(otherBuilders) other_wrappers=\(otherWrappers) "
-                  + "page_runs=\(TasksPageRenderProbe.bodyRuns - pageBase) drawn=\(after.count) rows=\(listed.count)")
-            let builderBound = sameList ? 0 : after.union(before).count + involved.count
+                  + "page_runs=\(TasksPageRenderProbe.bodyRuns - pageBase) list_bodies=\(TasksPageRenderProbe.listBodyRuns - listBase) drawn=\(after.count) rows=\(listed.count)")
+            // An id change runs the builder of the rows on screen, at most
+            // twice: an insert above the shown rows (the list scrolled to its
+            // end) lays the lazy stack out twice, 32 for 16 drawn rows on the
+            // trunk (1f70901b) and after Option A alike (reminders-rea.md §6,
+            // cost (e), not this change's).
+            let builderBound = sameList ? 0 : 2 * after.union(before).count + involved.count
             if builderRuns > builderBound || wrapperRuns > involved.count || otherWrappers > 0 {
                 failures.append("\(name): builder=\(builderRuns) (at most \(builderBound)) wrappers=\(wrapperRuns) "
                                 + "involved=\(involved.count) other_wrappers=\(otherWrappers)")
