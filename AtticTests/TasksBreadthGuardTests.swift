@@ -1653,6 +1653,134 @@ final class TasksBreadthGuardTests: XCTestCase {
         XCTAssertLessThan(large.click, 60, "a Done row click at the end built \(large.click) of 240 rows")
     }
 
+    // MARK: - Per-ID row models (Option A, reminders-rea.md §6)
+
+    /// Row bodies per operation at the owner's size (446 open tasks, the
+    /// tracker shape): the row builder (`cell()`, run by a list pass) and
+    /// the wrapper (`TasksReorderCell`, run by its row's state or key) run
+    /// only for the rows an operation involves: the row it changed (1 for a
+    /// tick or an edit, the old and the new row for a selection move), plus
+    /// rows that came into view or left it. Every tab is counted.
+    func testRowBodiesPerOperationAtOwnerSizeAreOnlyTheRowsInvolved() throws {
+        let store = try makeStore(open: 446, tracker: true)
+        var services = TasksPageServices()
+        services.acknowledgementDelay = .seconds(25)
+        services.doneHold = .seconds(25)
+        let library = AtticLibrary(tasks: store)
+        let model = TasksPageModel(library: library, services: services)
+        let pointer = TasksPointer()
+        let hosting = page(model, store, pointer: pointer)
+        let ids = model.rows(for: .now).map(\.id)
+        XCTAssertEqual(ids.count, 446, "the seed's open rows")
+        XCTAssertGreaterThan(drawnRows(pointer, ids).count, 5, "the hosted page drew too few rows for the count to mean anything")
+        model.selectOnly(ids[1])
+        settle(hosting)
+        settle(hosting)
+
+        var failures: [String] = []
+        // `sameList`: the operation changes no id and no header, so no list
+        // pass runs the row builder at all; otherwise it runs it for at most
+        // the rows on screen (a lazy list's `ForEach` builds the rows it
+        // shows when its ids change), never for the list's every row.
+        func measure(_ name: String, involved explicit: Set<UUID>, sameList: Bool, _ action: () -> Void) {
+            let builderBase = TasksCellBodyCounts.passes, wrapperBase = TasksCellBodyCounts.evaluations
+            let pageBase = TasksPageRenderProbe.bodyRuns
+            let current = model.rows(for: .now).map(\.id) + ids.filter { !model.rows(for: .now).map(\.id).contains($0) }
+            let before = drawnRows(pointer, current)
+            action()
+            settle(hosting)
+            settle(hosting)
+            let listed = Set(model.rows(for: .now).map(\.id))
+            let after = drawnRows(pointer, current + model.rows(for: .now).map(\.id))
+            func added(_ counts: [TasksRowID: Int], _ base: [TasksRowID: Int]) -> [TasksRowID: Int] {
+                counts.reduce(into: [:]) { result, entry in
+                    let delta = entry.value - base[entry.key, default: 0]
+                    if delta > 0 { result[entry.key] = delta }
+                }
+            }
+            let builders = added(TasksCellBodyCounts.passes, builderBase)
+            let wrappers = added(TasksCellBodyCounts.evaluations, wrapperBase)
+            // The rows that came into view, left it, or left the list
+            // while shown (a leaving row's frame stays through its exit).
+            let involved = explicit.union(after.symmetricDifference(before)).union(before.subtracting(listed))
+            let builderRuns = builders.values.reduce(0, +), wrapperRuns = wrappers.values.reduce(0, +)
+            let otherBuilders = Set(builders.keys.map(\.id)).subtracting(involved).count
+            let otherWrappers = Set(wrappers.keys.map(\.id)).subtracting(involved).count
+            print("ROW_BODIES op=\(name) builder=\(builderRuns) wrappers=\(wrapperRuns) involved=\(involved.count) "
+                  + "other_builders=\(otherBuilders) other_wrappers=\(otherWrappers) "
+                  + "page_runs=\(TasksPageRenderProbe.bodyRuns - pageBase) drawn=\(after.count) rows=\(listed.count)")
+            let builderBound = sameList ? 0 : after.union(before).count + involved.count
+            if builderRuns > builderBound || wrapperRuns > involved.count || otherWrappers > 0 {
+                failures.append("\(name): builder=\(builderRuns) (at most \(builderBound)) wrappers=\(wrapperRuns) "
+                                + "involved=\(involved.count) other_wrappers=\(otherWrappers)")
+            }
+        }
+
+        // 1. Tick one task done (the press; the row is held in its place).
+        let tick = ids[3]
+        measure("tick", involved: [tick], sameList: true) { model.completeAcknowledged(tick) { _ in } }
+        model.settlePendingCompletionAcknowledgements(through: tick)
+        model.releaseHold(tick)
+        settle(hosting)
+        settle(hosting)
+        // 2. Edit one task's title (one store write).
+        let edited = ids[5]
+        measure("edit", involved: [edited], sameList: true) {
+            XCTAssertTrue(library.updateTask(edited, title: "Open task 5 renamed with a longer title").isApplied)
+        }
+        // 3. Move the selection one row (↓, the model's route as the page drives it).
+        let from = ids[6], to = ids[7]
+        model.selectOnly(from)
+        model.receiveKeyboardFocus(AtticRowFocusID(page: TasksTab.now.rawValue, id: from), keyboardDriving: true)
+        model.cellUpdates.objectWillChange.send()
+        settle(hosting)
+        settle(hosting)
+        measure("arrow", involved: [from, to], sameList: true) {
+            model.selectOnly(to)
+            model.receiveKeyboardFocus(AtticRowFocusID(page: TasksTab.now.rawValue, id: to), keyboardDriving: true)
+            model.cellUpdates.objectWillChange.send()
+        }
+        // 4. A search keystroke that changes no row shown, then one that hides a few.
+        // The queries match tags only (no title holds "ar"), so no title
+        // shows a highlight: "are" to "area" changes no row shown, and "ar"
+        // to "are" hides the three rows tagged "arc".
+        for id in ids[0...2] { XCTAssertTrue(library.updateTask(id, tags: ["arc"]).isApplied) }
+        model.setSearchQuery("are", for: .now)
+        settle(hosting)
+        settle(hosting)
+        let shownBeforeSame = model.rows(for: .now).count
+        measure("search_same", involved: [], sameList: true) { model.setSearchQuery("area", for: .now) }
+        XCTAssertEqual(model.rows(for: .now).count, shownBeforeSame, "\"are\" to \"area\" hides no row")
+        model.setSearchQuery("ar", for: .now)
+        settle(hosting)
+        settle(hosting)
+        let shownBeforeHide = model.rows(for: .now).count
+        XCTAssertTrue(drawnRows(pointer, Array(ids[0...2])).count == 3, "the three \"arc\" rows are on screen")
+        measure("search_hide", involved: [], sameList: false) { model.setSearchQuery("are", for: .now) }
+        XCTAssertEqual(model.rows(for: .now).count, shownBeforeHide - 3, "\"ar\" to \"are\" hides the three \"arc\" rows")
+        model.setSearchQuery("", for: .now)
+        settle(hosting)
+        settle(hosting)
+        // 5. Add one task. A new task lands at the top of Now (newest
+        // placement first): once with the top shown, once with the list
+        // scrolled to its end.
+        measure("add_top", involved: [], sameList: false) {
+            XCTAssertNotNil(library.createTasks([TaskDraft(title: "Added with the top shown")]))
+        }
+        print("ROW_BODIES added_at=\(model.rows(for: .now).firstIndex { $0.model.title == "Added with the top shown" } ?? -1) "
+              + "of \(model.rows(for: .now).count)")
+        let scroll = try XCTUnwrap(scrollViews(in: hosting).first { !$0.isHidden }, "Now's list")
+        let end = max(0, (scroll.documentView?.bounds.height ?? 0) - scroll.contentView.bounds.height)
+        scroll.contentView.scroll(to: CGPoint(x: 0, y: end))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        settle(hosting)
+        settle(hosting)
+        measure("add_end", involved: [], sameList: false) {
+            XCTAssertNotNil(library.createTasks([TaskDraft(title: "Added with the end shown")]))
+        }
+        XCTAssertEqual(failures, [], "row bodies ran beyond the rows involved")
+    }
+
     // MARK: - Turns
 
     private struct Turn {
