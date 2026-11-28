@@ -909,8 +909,14 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         // The tick is the acknowledgement of the press. The durable store
         // can be slow; a failed save cancels the hold and restores this row.
         if held[task.id] != nil, task.status != .done { model.state = .done }
-        // Find's matches are marked in the title (item 6, as on Done).
-        if let match, !match.isEmpty { model.titleMatch = match }
+        // Find's matches are marked in the title (item 6, as on Done). A
+        // row that matched on its tags or text alone marks nothing, so it
+        // holds no query: a keystroke that marks nothing new in its title
+        // leaves the row's value as it was, and its cell is not run.
+        if let match, !match.isEmpty {
+            model.titleMatch = match
+            if model.titleMatchRanges.isEmpty { model.titleMatch = nil }
+        }
         // Phase 3 (`p3-06`, D11): the note glyph after the subtask count.
         model.hasPage = noteOwners.contains(task.id)
         // Slice 2 (§ 2.4, D11): a family whose files are in its note shows
