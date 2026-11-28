@@ -624,9 +624,8 @@ final class TasksBreadthGuardTests: XCTestCase {
             let row = TasksRowID(tab: .now, id: id)
             XCTAssertNotNil(pointer.frame(for: row), "\(label): the row is drawn")
             XCTAssertNotNil(liveState(model, id), "\(label): a drawn row has a state")
-            // No list read between the two changes (a read builds the list
-            // outside the store's sync and can run the list body by itself):
-            // only the state registry is looked at.
+            // Between the two changes only the state registry is read, so the
+            // turn is the two calls alone.
             leave()
             XCTAssertFalse(model.rowStateIDsForTesting[.now, default: []].contains(id), "\(label): its state went")
             back()
@@ -645,9 +644,9 @@ final class TasksBreadthGuardTests: XCTestCase {
             XCTAssertEqual(model.rowStateMismatches(), [], label)
         }
 
-        // The page's first change after it is built runs its list body
-        // once, whatever the change (seen 28 Nov on 5bb5fca5): that pass
-        // would hide the case, so it is spent on another row first.
+        // The page's first leave-and-return after it is built ran its list
+        // body once (either leg, whichever came first; 28 Nov on 5bb5fca5):
+        // that pass would hide the case, so a change on another row comes first.
         XCTAssertTrue(model.setPriority(.medium, for: [ids[9]]).isApplied)
         settle(hosting)
         settle(hosting)
@@ -1834,12 +1833,14 @@ final class TasksBreadthGuardTests: XCTestCase {
             // The rows that came into view, left it, or left the list
             // while shown (a leaving row's frame stays through its exit).
             var involved = explicit.union(after.symmetricDifference(before)).union(before.subtracting(listed))
-            // A row of a tab kept beside Now whose cell draws for the first
-            // time in the turn (the ticked task on Done's page, built in a
-            // later pass than on the trunk) is involved too, and its first
-            // build is not the operation's cost (seen at add_end in 2 of 6
-            // runs on 5bb5fca5, never on the trunk; 28 Nov).
-            let firstOffNow = Set(builders.keys).union(wrappers.keys).filter { $0.tab != .now && !drewBefore.contains($0) }
+            // On the legs held to the trunk's count only: a row of a tab kept
+            // beside Now whose cell draws for the first time in the turn (the
+            // ticked task's first build on Done's page) is involved, and its
+            // first build is not the operation's cost. Seen at add_end in 2 of
+            // 6 runs on 5bb5fca5 with this counter; cause not named (28 Nov).
+            let firstOffNow = trunk == nil ? [] : Set(builders.keys).union(wrappers.keys).filter {
+                $0.tab != .now && !drewBefore.contains($0)
+            }
             let firstOffNowBuilds = firstOffNow.reduce(0) { $0 + builders[$1, default: 0] }
             involved.formUnion(firstOffNow.map(\.id))
             let builderRuns = builders.values.reduce(0, +) - firstOffNowBuilds, wrapperRuns = wrappers.values.reduce(0, +)
