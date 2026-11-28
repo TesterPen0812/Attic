@@ -1697,8 +1697,7 @@ extension CalendarPageHostedTests {
             firstLayout = documentHeight(page)
             page.window.displayIfNeeded()
             firstDrawn = documentHeight(page)
-            RunLoop.current.run(until: Date().addingTimeInterval(0.005))
-            page.host.layoutSubtreeIfNeeded()
+            page.settle(0.005)
             afterTurn = documentHeight(page)
         }) { page in
             let settled = documentHeight(page)
