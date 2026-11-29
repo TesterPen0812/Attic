@@ -465,6 +465,55 @@ final class Hosted {
 
     private final class Panel: NSPanel {
         override var canBecomeKey: Bool { true }
+        // SCRATCH KB_TRACE (never merge): every request for the keyboard, who made it.
+        override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+            guard Hosted.kbTrace != nil else { return super.makeFirstResponder(responder) }
+            let before = Hosted.kbDescribe(firstResponder, self)
+            let result = super.makeFirstResponder(responder)
+            Hosted.kbLog("mFR ask=\(Hosted.kbDescribe(responder, self)) from=\(before) result=\(result) now=\(Hosted.kbDescribe(firstResponder, self))", stack: true)
+            return result
+        }
+    }
+
+    // SCRATCH KB_TRACE (never merge).
+    static var kbTrace: String?
+    static var kbStart = Date()
+    static var kbObservation: NSKeyValueObservation?
+    static func kbDescribe(_ responder: NSResponder?, _ window: NSWindow?) -> String {
+        guard let responder else { return "nil" }
+        if responder === window { return "WINDOW" }
+        if let host = responder as? KeptContentHostingView { return "KeptHost(\(Unmanaged.passUnretained(host).toOpaque()) interactive=\(host.isInteractive))" }
+        if let view = responder as? NSView {
+            let host = KeptContentHostingView.enclosing(view)
+            return "\(type(of: view))(id=\(view.accessibilityIdentifier()) host=\(host.map { "\(Unmanaged.passUnretained($0).toOpaque()) interactive=\($0.isInteractive)" } ?? "none") inWindow=\(view.window != nil))"
+        }
+        return String(describing: type(of: responder))
+    }
+    static func kbLog(_ message: String, stack: Bool = false) {
+        guard let name = kbTrace else { return }
+        let t = String(format: "%.4f", Date().timeIntervalSince(kbStart))
+        print("KB_TRACE \(name) t=\(t) ev=\(NSApp.currentEvent.map { "\($0.type.rawValue)" } ?? "nil") \(message)")
+        if stack {
+            for (index, frame) in Thread.callStackSymbols.dropFirst(2).prefix(45).enumerated() {
+                print("KB_STACK \(name) \(index) \(frame)")
+            }
+        }
+    }
+    func kbBegin(_ name: String) {
+        Hosted.kbTrace = name
+        Hosted.kbStart = Date()
+        KeptContentHostingView.kbTraceForScratch = { Hosted.kbLog($0, stack: $1) }
+        let window = window
+        Hosted.kbObservation = window.observe(\.firstResponder, options: [.old, .new]) { _, change in
+            Hosted.kbLog("KVO old=\(Hosted.kbDescribe(change.oldValue ?? nil, window)) new=\(Hosted.kbDescribe(change.newValue ?? nil, window))", stack: true)
+        }
+        Hosted.kbLog("begin responder=\(Hosted.kbDescribe(window.firstResponder, window)) key=\(window.isKeyWindow)")
+    }
+    func kbEnd() {
+        Hosted.kbLog("end responder=\(Hosted.kbDescribe(window.firstResponder, window)) key=\(window.isKeyWindow) focus=\(model.keyboardFocus.map { "page=\($0.page) id=\($0.id)" } ?? "nil")")
+        Hosted.kbObservation = nil
+        Hosted.kbTrace = nil
+        KeptContentHostingView.kbTraceForScratch = nil
     }
 
     /// The add bar's focus, as the panel holds it (the preview opens with
