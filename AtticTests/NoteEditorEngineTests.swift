@@ -762,12 +762,26 @@ final class NoteEditorEngineTests: XCTestCase {
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
                 characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)))
         }
-        view.setMarkedText("k", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
-        view.insertText("k", replacementRange: NSRange(location: NSNotFound, length: 0))
+        let none = NSRange(location: NSNotFound, length: 0)
+        view.setMarkedText("k", selectedRange: NSRange(location: 1, length: 0), replacementRange: none)
+        view.insertText("k", replacementRange: none)
         type("z", view)
         XCTAssertEqual(engine.document().blocks[1].text, "bodyxykz")
-        let marks = engine.document().blocks[1].marks.filter { $0.kind == .highlight }
+        var marks = engine.document().blocks[1].marks.filter { $0.kind == .highlight }
         XCTAssertEqual(marks.map { NSRange(location: $0.offset, length: $0.length) }, [NSRange(location: 4, length: 4)])
+        // An input method commits text of another length ("ni" → "你").
+        view.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: none)
+        view.insertText("你", replacementRange: none)
+        type("a", view)
+        // A cancelled composition (empty marked text) moves the caret back.
+        view.setMarkedText("k", selectedRange: NSRange(location: 1, length: 0), replacementRange: none)
+        view.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: none)
+        view.unmarkText()
+        type("b", view)
+        XCTAssertEqual(engine.document().blocks[1].text, "bodyxykz你ab")
+        marks = engine.document().blocks[1].marks.filter { $0.kind == .highlight }
+        XCTAssertEqual(marks.map { NSRange(location: $0.offset, length: $0.length) }, [NSRange(location: 4, length: 7)],
+                       "the highlight turned on keeps on through composition")
     }
 
     // Owner decision 2026-10-16: the palette owns a visible input client.
