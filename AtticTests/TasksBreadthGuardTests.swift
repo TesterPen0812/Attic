@@ -1849,7 +1849,11 @@ final class TasksBreadthGuardTests: XCTestCase {
             print("ROW_BODIES op=\(name) builder=\(builderRuns) wrappers=\(wrapperRuns) involved=\(involved.count) "
                   + "other_builders=\(otherBuilders) other_wrappers=\(otherWrappers) "
                   + "page_runs=\(TasksPageRenderProbe.bodyRuns - pageBase) list_bodies=\(TasksPageRenderProbe.listBodyRuns - listBase) drawn=\(after.count) rows=\(listed.count) first_off_now=\(firstOffNow.count)/\(firstOffNowBuilds)")
-                let all = model.rows(for: .now).map(\.id)
+            do {
+                let order = model.rows(for: .now).map(\.id)
+                func where_(_ row: TasksRowID) -> String { "\(row.tab.rawValue)/\(order.firstIndex(of: row.id) ?? -1)" }
+                print("ROW_DETAIL op=\(name) wrappers=\(wrappers.map { "\(where_($0.key)):\($0.value)" }.sorted()) builders=\(builders.map { "\(where_($0.key)):\($0.value)" }.sorted()) involved=\(involved.map { order.firstIndex(of: $0) ?? -1 }.sorted())")
+            }
             let builderBound = trunk ?? 0
             let bound = trunk.map { "not this PR's target; no worse than the trunk's \($0)" } ?? "at most 0"
             if builderRuns > builderBound || wrapperRuns > involved.count || otherWrappers > 0 {
@@ -1871,6 +1875,16 @@ final class TasksBreadthGuardTests: XCTestCase {
         settle(hosting)
         // 2. Edit one task's title (one store write).
         let edited = ids[5]
+        func editState(_ label: String) {
+            let now = ids
+            let drawn = now.enumerated().filter { pointer.frame(for: TasksRowID(tab: .now, id: $0.element)) != nil }.map(\.offset)
+            print("ROW_EDIT \(label) drawn=\(drawn) passes=\(TasksCellBodyCounts.passes.values.reduce(0, +)) evals=\(TasksCellBodyCounts.evaluations.values.reduce(0, +))")
+        }
+        editState("start")
+        if let extra = ProcessInfo.processInfo.environment["ATTIC_SCRATCH_EDIT_SETTLES"].flatMap(Int.init) {
+            for index in 0..<extra { RunLoop.current.run(until: Date().addingTimeInterval(0.1)); settle(hosting); editState("extra\(index)") }
+        }
+        defer { editState("end") }
         measure("edit", involved: [edited]) {
             XCTAssertTrue(library.updateTask(edited, title: "Open task 5 renamed with a longer title").isApplied)
         }
