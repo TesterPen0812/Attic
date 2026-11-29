@@ -1709,6 +1709,11 @@ final class TasksBreadthGuardTests: XCTestCase {
             print("ROW_BODIES op=\(name) builder=\(builderRuns) wrappers=\(wrapperRuns) involved=\(involved.count) "
                   + "other_builders=\(otherBuilders) other_wrappers=\(otherWrappers) "
                   + "page_runs=\(TasksPageRenderProbe.bodyRuns - pageBase) drawn=\(after.count) rows=\(listed.count)")
+            do { // SCRATCH ROW_DETAIL (never merge)
+                let order = model.rows(for: .now).map(\.id)
+                func where_(_ row: TasksRowID) -> String { "\(row.tab.rawValue)/\(order.firstIndex(of: row.id) ?? -1)" }
+                print("ROW_DETAIL op=\(name) wrappers=\(wrappers.map { "\(where_($0.key)):\($0.value)" }.sorted()) builders=\(builders.map { "\(where_($0.key)):\($0.value)" }.sorted()) involved=\(involved.map { order.firstIndex(of: $0) ?? -1 }.sorted())")
+            }
             let builderBound = sameList ? 0 : after.union(before).count + involved.count
             if builderRuns > builderBound || wrapperRuns > involved.count || otherWrappers > 0 {
                 failures.append("\(name): builder=\(builderRuns) (at most \(builderBound)) wrappers=\(wrapperRuns) "
@@ -1775,6 +1780,10 @@ final class TasksBreadthGuardTests: XCTestCase {
         scroll.reflectScrolledClipView(scroll.contentView)
         settle(hosting)
         settle(hosting)
+        if let extra = ProcessInfo.processInfo.environment["ATTIC_SCRATCH_END_SETTLES"].flatMap(Int.init) {
+            for _ in 0..<extra { RunLoop.current.run(until: Date().addingTimeInterval(0.1)); settle(hosting) }
+            print("ROW_END extra settles=\(extra) drawn=\(drawnRows(pointer, model.rows(for: .now).map(\.id)).count)")
+        }
         measure("add_end", involved: [], sameList: false) {
             XCTAssertNotNil(library.createTasks([TaskDraft(title: "Added with the end shown")]))
         }

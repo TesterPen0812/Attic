@@ -723,12 +723,16 @@ jobs:
           }
           for i in 1 2 3; do
             echo "SCRATCH_REPEAT app-focused $i"
-            run -only-testing:AtticTests/TasksRound13Tests/testScratchRenameSwitchInTheAppPanel \
-                -only-testing:AtticTests/TasksRound13Tests/testScratchAFieldInAHostOutOfUseAsksForTheKeyboard
+            run -only-testing:AtticTests/TasksRound13Tests/testScratchRenameSwitchInTheAppPanel
           done
           for i in 1 2 3; do
-            echo "SCRATCH_REPEAT app-class $i"
-            run -only-testing:AtticTests/TasksRound13Tests
+            echo "SCRATCH_REPEAT rowbodies plain $i"
+            run -only-testing:AtticTests/TasksBreadthGuardTests/testRowBodiesPerOperationAtOwnerSizeAreOnlyTheRowsInvolved
+          done
+          export TEST_RUNNER_ATTIC_SCRATCH_END_SETTLES=8
+          for i in 1 2 3; do
+            echo "SCRATCH_REPEAT rowbodies settled $i"
+            run -only-testing:AtticTests/TasksBreadthGuardTests/testRowBodiesPerOperationAtOwnerSizeAreOnlyTheRowsInvolved
           done
           exit $status
 
