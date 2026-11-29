@@ -135,15 +135,21 @@ final class NoteItem {
 #if DEBUG
 extension NoteItem {
     /// Test seam (content-scale guards): every persisted key path, taken from the schema so a new
-    /// property is never missed. Used only as a key for Observation, never to read a value.
-    @MainActor static let observedKeyPathsForTesting: [KeyPath<NoteItem, Int>] = schemaMetadata.compactMap { meta in
-        Mirror(reflecting: meta).children.compactMap { $0.value as? AnyKeyPath }.first
-            .map { unsafeDowncast($0, to: KeyPath<NoteItem, Int>.self) }
+    /// property is never missed, each with its own value type. Never used to read a value.
+    @MainActor static let observedKeyPathsForTesting: [any NoteItemObservedPath] = schemaMetadata.compactMap { meta in
+        Mirror(reflecting: meta).children.compactMap { $0.value as? any NoteItemObservedPath }.first
     }
     /// Test seam: tells every observer of this instance, on every persisted key path, that it
     /// changed, while changing nothing. A body or tracking scope that read this object runs again.
     @MainActor func pokeObserversForTesting() {
-        for path in Self.observedKeyPathsForTesting { withMutation(keyPath: path) {} }
+        for path in Self.observedKeyPathsForTesting { path.pokeObservers(of: self) }
     }
+}
+/// Test seam: a key path of `NoteItem` that can tell the observers of its own property.
+protocol NoteItemObservedPath {
+    @MainActor func pokeObservers(of model: NoteItem)
+}
+extension KeyPath: NoteItemObservedPath where Root == NoteItem {
+    @MainActor func pokeObservers(of model: NoteItem) { model.withMutation(keyPath: self) {} }
 }
 #endif
