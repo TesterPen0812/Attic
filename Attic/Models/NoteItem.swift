@@ -131,3 +131,19 @@ final class NoteItem {
 
     static let initialRevisionToken = "initial"
 }
+
+#if DEBUG
+extension NoteItem {
+    /// Test seam (content-scale guards): every persisted key path, taken from the schema so a new
+    /// property is never missed. Used only as a key for Observation, never to read a value.
+    @MainActor static let observedKeyPathsForTesting: [KeyPath<NoteItem, Int>] = schemaMetadata.compactMap { meta in
+        Mirror(reflecting: meta).children.compactMap { $0.value as? AnyKeyPath }.first
+            .map { unsafeDowncast($0, to: KeyPath<NoteItem, Int>.self) }
+    }
+    /// Test seam: tells every observer of this instance, on every persisted key path, that it
+    /// changed, while changing nothing. A body or tracking scope that read this object runs again.
+    @MainActor func pokeObserversForTesting() {
+        for path in Self.observedKeyPathsForTesting { withMutation(keyPath: path) {} }
+    }
+}
+#endif

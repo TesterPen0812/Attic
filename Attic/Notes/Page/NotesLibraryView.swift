@@ -12,6 +12,8 @@ struct NotesLibraryView: View {
     #if DEBUG
     /// Test seam (HiddenPagesCountersTests): how many times the body has run.
     static var bodyEvaluations = 0
+    /// Test seam (content-scale guards): the prepared rows' and cards' body runs.
+    static var rowBodyEvaluations = 0
     #endif
     #if DEBUG
     static var lifetimeProbe: ((NotesLibraryKeys) -> Void)?
@@ -738,6 +740,9 @@ private struct PreparedNotesLibraryRow: View, Equatable {
     let onShowActions: () -> Void
     let onOpen: () -> Void
     var body: some View {
+        #if DEBUG
+        let _ = NotesLibraryView.rowBodyEvaluations += 1
+        #endif
         NotesLibraryRow(details: library.libraryRow(row, store: store), thumbnails: library.thumbnails,
                         isSelected: isSelected, isHighlighted: isHighlighted,
                         commands: commands, anchors: anchors, onShowActions: onShowActions, onOpen: onOpen)
@@ -767,6 +772,9 @@ private struct PreparedNotesBoardCard: View, Equatable {
     let onShowActions: () -> Void
     let onOpen: () -> Void
     var body: some View {
+        #if DEBUG
+        let _ = NotesLibraryView.rowBodyEvaluations += 1
+        #endif
         NotesBoardCard(details: library.libraryRow(row, store: store),
                        pinned: store.note(withID: row.id)?.isPinned ?? false,
                        isSelected: isSelected, isHighlighted: isHighlighted,

@@ -369,8 +369,15 @@ extension TaskNoteConversion {
         return cache
     }()
     private(set) static var writingDecodeCount = 0
+    #if DEBUG
+    /// Test seam (content-scale guards): how many times the writing check read a `ModelContext`.
+    private(set) static var writingContextReadCount = 0
+    #endif
 
     static func hasWriting(_ taskID: UUID, in context: ModelContext) -> Bool {
+        #if DEBUG
+        writingContextReadCount += 1
+        #endif
         guard let roots = try? context.fetch(FetchDescriptor<TaskItem>(predicate: #Predicate { $0.id == taskID })),
               !roots.isEmpty, roots.allSatisfy({ $0.parentID == nil && $0.deletedAt == nil }),
               let writing = try? WorkspaceItemLifecycle.writing(taskIDs: [taskID], in: context) else { return false }
