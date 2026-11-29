@@ -1765,6 +1765,71 @@ final class TasksBreadthGuardTests: XCTestCase {
         Set(ids.filter { pointer.frame(for: TasksRowID(tab: .now, id: $0)) != nil })
     }
 
+    // SCRATCH ADD_END (never merge): add_end alone, from the two-settle start and from a settled one.
+    func testScratchAddEndTwoSettles() throws { try scratchAddEnd(settled: false) }
+    func testScratchAddEndSettled() throws { try scratchAddEnd(settled: true) }
+    private func scratchAddEnd(settled: Bool) throws {
+        let store = try makeStore(open: 446, tracker: true)
+        var services = TasksPageServices()
+        services.acknowledgementDelay = .seconds(25)
+        services.doneHold = .seconds(25)
+        let library = AtticLibrary(tasks: store)
+        let model = TasksPageModel(library: library, services: services)
+        let pointer = TasksPointer()
+        let hosting = page(model, store, pointer: pointer)
+        settle(hosting)
+        settle(hosting)
+        XCTAssertNotNil(library.createTasks([TaskDraft(title: "Added with the top shown")]))
+        settle(hosting)
+        settle(hosting)
+        let scroll = try XCTUnwrap(scrollViews(in: hosting).first { !$0.isHidden }, "Now's list")
+        let end = max(0, (scroll.documentView?.bounds.height ?? 0) - scroll.contentView.bounds.height)
+        scroll.contentView.scroll(to: CGPoint(x: 0, y: end))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        func drawn() -> [Int] {
+            model.rows(for: .now).map(\.id).enumerated()
+                .filter { pointer.frame(for: TasksRowID(tab: .now, id: $0.element)) != nil }.map(\.offset)
+        }
+        func state(_ label: String) {
+            let d = drawn()
+            print("ADD_END settled=\(settled) \(label) y=\(scroll.contentView.bounds.origin.y) doc=\(scroll.documentView?.bounds.height ?? -1) "
+                  + "drawn=\(d.count) \(d) passes=\(TasksCellBodyCounts.passes.values.reduce(0, +))")
+        }
+        state("scrolled")
+        settle(hosting)
+        settle(hosting)
+        state("settle2")
+        if settled {
+            for index in 0..<10 {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+                settle(hosting)
+                state("extra\(index)")
+            }
+        }
+        let base = TasksCellBodyCounts.passes
+        XCTAssertNotNil(library.createTasks([TaskDraft(title: "Added with the end shown")]))
+        settle(hosting)
+        settle(hosting)
+        let ids = model.rows(for: .now).map(\.id)
+        var perRow: [Int: Int] = [:]
+        var offNow = 0
+        for (row, count) in TasksCellBodyCounts.passes {
+            let delta = count - base[row, default: 0]
+            guard delta > 0 else { continue }
+            if row.tab == .now, let index = ids.firstIndex(of: row.id) { perRow[index] = delta } else { offNow += delta }
+        }
+        let total = perRow.values.reduce(0, +)
+        print("ADD_END settled=\(settled) RESULT builder=\(total) rows=\(perRow.count) off_now=\(offNow) "
+              + "per_row=\(perRow.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }.joined(separator: ","))")
+        state("after")
+        for index in 0..<4 {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            settle(hosting)
+            state("later\(index)")
+        }
+        print("ADD_END settled=\(settled) LATER builder=\(TasksCellBodyCounts.passes.reduce(0) { $0 + $1.value - base[$1.key, default: 0] })")
+    }
+
     private func scrollViews(in view: NSView) -> [NSScrollView] {
         if let scroll = view as? NSScrollView { return [scroll] }
         return view.subviews.flatMap(scrollViews)
