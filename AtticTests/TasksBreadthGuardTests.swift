@@ -1653,6 +1653,196 @@ final class TasksBreadthGuardTests: XCTestCase {
         XCTAssertLessThan(large.click, 60, "a Done row click at the end built \(large.click) of 240 rows")
     }
 
+    // MARK: - SCRATCH (never merge): 8d75a940's row-bodies test, ported to the trunk a77bc719
+
+    /// Row bodies per operation at the owner's size (446 open tasks, the
+    /// tracker shape): the row builder (`cell()`, run by a list pass) and
+    /// the wrapper (`TasksReorderCell`, run by its row's state or key) run
+    /// only for the rows an operation involves: the row it changed (1 for a
+    /// tick or an edit, the old and the new row for a selection move), plus
+    /// rows that came into view or left it. Every tab is counted.
+    func testRowBodiesPerOperationAtOwnerSizeAreOnlyTheRowsInvolved() throws {
+        let store = try makeStore(open: 446, tracker: true)
+        var services = TasksPageServices()
+        services.acknowledgementDelay = .seconds(25)
+        services.doneHold = .seconds(25)
+        let library = AtticLibrary(tasks: store)
+        let model = TasksPageModel(library: library, services: services)
+        let pointer = TasksPointer()
+        let hosting = page(model, store, pointer: pointer)
+        let ids = model.rows(for: .now).map(\.id)
+        XCTAssertEqual(ids.count, 446, "the seed's open rows")
+        XCTAssertGreaterThan(drawnRows(pointer, ids).count, 5, "the hosted page drew too few rows for the count to mean anything")
+        model.selectOnly(ids[1])
+        settle(hosting)
+        settle(hosting)
+
+        var failures: [String] = []
+        // `trunk` nil: the operation changes no id and no header, so no list
+        // pass runs the row builder at all (this PR's target). Otherwise the
+        // operation changes ids and the lazy stack's own layout builds rows
+        // near the screen (reminders-rea §6 cost (e)): not this PR's target,
+        // so its builder runs are held to the trunk's count, measured with
+        // this counter on bcc4169b (1f70901b's copy, 28 Nov 21:39): search
+        // that hides 10, add at the top 15. Add with the end shown 68, from
+        // rest (the trunk's copy 54f7a144, run 46259729853, 3 of 3). The 32
+        // first written here was the count while the rows shown before the
+        // jump to the end were still leaving, on the trunk and on this
+        // branch alike (the same rows in both states, run 46255236846).
+        func measure(_ name: String, involved explicit: Set<UUID>, trunk: Int? = nil, _ action: () -> Void) {
+            let builderBase = TasksCellBodyCounts.passes, wrapperBase = TasksCellBodyCounts.evaluations
+            let pageBase = TasksPageRenderProbe.bodyRuns
+            let current = model.rows(for: .now).map(\.id) + ids.filter { !model.rows(for: .now).map(\.id).contains($0) }
+            let before = drawnRows(pointer, current)
+            action()
+            settle(hosting)
+            settle(hosting)
+            let listed = Set(model.rows(for: .now).map(\.id))
+            let after = drawnRows(pointer, current + model.rows(for: .now).map(\.id))
+            func added(_ counts: [TasksRowID: Int], _ base: [TasksRowID: Int]) -> [TasksRowID: Int] {
+                counts.reduce(into: [:]) { result, entry in
+                    let delta = entry.value - base[entry.key, default: 0]
+                    if delta > 0 { result[entry.key] = delta }
+                }
+            }
+            let builders = added(TasksCellBodyCounts.passes, builderBase)
+            let wrappers = added(TasksCellBodyCounts.evaluations, wrapperBase)
+            // The rows that came into view, left it, or left the list
+            // while shown (a leaving row's frame stays through its exit).
+            var involved = explicit.union(after.symmetricDifference(before)).union(before.subtracting(listed))
+            // On the legs held to the trunk's count only: a row the lazy stack
+            // builds for the first time in the turn, beside the screen, runs
+            // its wrapper once as part of that build (the row just above the
+            // rows shown, when a task is added with the end shown; the trunk
+            // does the same, run 46259729853). Its builder runs stay counted.
+            if trunk != nil {
+                involved.formUnion(wrappers.keys.filter { $0.tab == .now && wrapperBase[$0, default: 0] == 0 }.map(\.id))
+            }
+            let builderRuns = builders.values.reduce(0, +), wrapperRuns = wrappers.values.reduce(0, +)
+            let otherBuilders = Set(builders.keys.map(\.id)).subtracting(involved).count
+            let otherWrappers = Set(wrappers.keys.map(\.id)).subtracting(involved).count
+            print("ROW_BODIES op=\(name) builder=\(builderRuns) wrappers=\(wrapperRuns) involved=\(involved.count) "
+                  + "other_builders=\(otherBuilders) other_wrappers=\(otherWrappers) "
+                  + "page_runs=\(TasksPageRenderProbe.bodyRuns - pageBase) list_bodies=n/a drawn=\(after.count) rows=\(listed.count)")
+                let all = model.rows(for: .now).map(\.id)
+            let builderBound = trunk ?? 0
+            let bound = trunk.map { "not this PR's target; no worse than the trunk's \($0)" } ?? "at most 0"
+            if builderRuns > builderBound || wrapperRuns > involved.count || otherWrappers > 0 {
+                failures.append("\(name): builder=\(builderRuns) (\(bound)) wrappers=\(wrapperRuns) "
+                                + "involved=\(involved.count) other_wrappers=\(otherWrappers)")
+            }
+        }
+
+        // 1. Tick one task done (the press; the row is held in its place).
+        let tick = ids[3]
+        measure("tick", involved: [tick]) { model.completeAcknowledged(tick) { _ in } }
+        // What the involved rows draw (each leg): an upper bound alone would
+        // also pass if the row never redrew.
+        XCTAssertEqual(TasksCellBodyCounts.leafModels[TasksRowID(tab: .now, id: tick)]?.state, .done,
+                       "tick: the ticked row draws done, held in its place")
+        model.settlePendingCompletionAcknowledgements(through: tick)
+        model.releaseHold(tick)
+        // The release ends with the ticked task's first build on Done's page,
+        // kept beside Now. It arrives a few frames later, on the clock, so
+        // the tick is over only once it has: left alone it landed in whichever
+        // later leg was being counted (edit, a search or an add; run
+        // 46255236846: search_same in 2 of 5 runs, search_hide in 1).
+        let tickedOnDone = TasksRowID(tab: .done, id: tick)
+        settle(hosting, until: { TasksCellBodyCounts.evaluations[tickedOnDone, default: 0] > 0 })
+        settle(hosting)
+        settle(hosting)
+        // 2. Edit one task's title (one store write).
+        let edited = ids[5]
+        measure("edit", involved: [edited]) {
+            XCTAssertTrue(library.updateTask(edited, title: "Open task 5 renamed with a longer title").isApplied)
+        }
+        XCTAssertEqual(TasksCellBodyCounts.leafModels[TasksRowID(tab: .now, id: edited)]?.title,
+                       "Open task 5 renamed with a longer title", "edit: the edited row draws its new title")
+        // 3. Move the selection one row (↓, the model's route as the page drives it).
+        let from = ids[6], to = ids[7]
+        model.selectOnly(from)
+        model.receiveKeyboardFocus(AtticRowFocusID(page: TasksTab.now.rawValue, id: from), keyboardDriving: true)
+        model.cellUpdates.objectWillChange.send()
+        settle(hosting)
+        settle(hosting)
+        XCTAssertEqual(TasksCellBodyCounts.leafStates[TasksRowID(tab: .now, id: from)]?.isSelected, true,
+                       "arrow: the row it starts on draws selected")
+        measure("arrow", involved: [from, to]) {
+            model.selectOnly(to)
+            model.receiveKeyboardFocus(AtticRowFocusID(page: TasksTab.now.rawValue, id: to), keyboardDriving: true)
+            model.cellUpdates.objectWillChange.send()
+        }
+        XCTAssertEqual(TasksCellBodyCounts.leafStates[TasksRowID(tab: .now, id: to)]?.isSelected, true,
+                       "arrow: the new row draws selected")
+        XCTAssertEqual(TasksCellBodyCounts.leafStates[TasksRowID(tab: .now, id: from)]?.isSelected, false,
+                       "arrow: the old row no longer draws selected")
+        // 4. A search keystroke that changes no row shown, then one that hides a few.
+        // The queries match tags only (no title holds "ar"), so no title
+        // shows a highlight: "are" to "area" changes no row shown, and "ar"
+        // to "are" hides the three rows tagged "arc".
+        for id in ids[0...2] { XCTAssertTrue(library.updateTask(id, tags: ["arc"]).isApplied) }
+        model.setSearchQuery("are", for: .now)
+        settle(hosting)
+        settle(hosting)
+        let shownBeforeSame = model.rows(for: .now).count
+        // The listed rows drawn (the "arc" rows that "are" hid may still be on their way out).
+        let drawnBeforeSame = drawnRows(pointer, model.rows(for: .now).map(\.id))
+        measure("search_same", involved: []) { model.setSearchQuery("area", for: .now) }
+        XCTAssertEqual(model.rows(for: .now).count, shownBeforeSame, "\"are\" to \"area\" hides no row")
+        XCTAssertEqual(drawnRows(pointer, model.rows(for: .now).map(\.id)), drawnBeforeSame,
+                       "search_same: the same rows are drawn")
+        for id in drawnBeforeSame {
+            let listed = try XCTUnwrap(model.rows(for: .now).first { $0.id == id }, "search_same: a drawn row is listed")
+            XCTAssertTrue(TasksCellBodyCounts.cellStates[TasksRowID(tab: .now, id: id)].map {
+                TasksRowStateValue.sameRow($0.row, listed)
+            } == true, "search_same: drawn row \(id) draws its listed row")
+        }
+        model.setSearchQuery("ar", for: .now)
+        settle(hosting)
+        settle(hosting)
+        let shownBeforeHide = model.rows(for: .now).count
+        XCTAssertTrue(drawnRows(pointer, Array(ids[0...2])).count == 3, "the three \"arc\" rows are on screen")
+        measure("search_hide", involved: [], trunk: 10) { model.setSearchQuery("are", for: .now) }
+        XCTAssertEqual(model.rows(for: .now).count, shownBeforeHide - 3, "\"ar\" to \"are\" hides the three \"arc\" rows")
+        // A leaving row's frame stays through its exit; once that ends, the hidden rows are gone.
+        settle(hosting, until: { drawnRows(pointer, Array(ids[0...2])).isEmpty })
+        model.setSearchQuery("", for: .now)
+        settle(hosting)
+        settle(hosting)
+        // 5. Add one task. A new task lands at the top of Now (newest
+        // placement first): once with the top shown, once with the list
+        // scrolled to its end.
+        measure("add_top", involved: [], trunk: 15) {
+            XCTAssertNotNil(library.createTasks([TaskDraft(title: "Added with the top shown")]))
+        }
+        let addedTop = try XCTUnwrap(model.rows(for: .now).first { $0.model.title == "Added with the top shown" },
+                                     "add_top: the new task is listed").id
+        XCTAssertEqual(TasksCellBodyCounts.leafModels[TasksRowID(tab: .now, id: addedTop)]?.title, "Added with the top shown",
+                       "add_top: the new task is drawn")
+        print("ROW_BODIES added_at=\(model.rows(for: .now).firstIndex { $0.model.title == "Added with the top shown" } ?? -1) "
+              + "of \(model.rows(for: .now).count)")
+        let scroll = try XCTUnwrap(scrollViews(in: hosting).first { !$0.isHidden }, "Now's list")
+        let end = max(0, (scroll.documentView?.bounds.height ?? 0) - scroll.contentView.bounds.height)
+        scroll.contentView.scroll(to: CGPoint(x: 0, y: end))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        settle(hosting)
+        settle(hosting)
+        // The rows shown before the jump keep their frames for a few frames
+        // more, on the clock. The add is counted from rest, once they are
+        // gone: counted earlier it read 32, later 68, by the runner's speed.
+        let shownBeforeTheJump = Array(model.rows(for: .now).prefix(30).map(\.id))
+        settle(hosting, until: { drawnRows(pointer, shownBeforeTheJump).isEmpty })
+        settle(hosting)
+        settle(hosting)
+        measure("add_end", involved: [], trunk: 68) {
+            XCTAssertNotNil(library.createTasks([TaskDraft(title: "Added with the end shown")]))
+        }
+        // It lands at the top, off screen while the end is shown: listed, not drawn.
+        XCTAssertTrue(model.rows(for: .now).contains { $0.model.title == "Added with the end shown" },
+                      "add_end: the new task is listed")
+        XCTAssertEqual(failures, [], "row bodies ran beyond the rows involved")
+    }
+
     // MARK: - Turns
 
     private struct Turn {
