@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftData
 import CryptoKit
 import XCTest
@@ -226,7 +227,11 @@ final class NotesPageControllerTests: XCTestCase {
         toasts.holdDuration = 0.05
         controller.copyMarkdown(noteID: session.noteID, to: board, confirmingIn: toasts)
         XCTAssertNotNil(toasts.current)
-        for _ in 0..<100 where toasts.current != nil { try await Task.sleep(for: .milliseconds(10)) }
+        // Waits on the toast itself, with a deadline (Scripts/check_test_waits.py).
+        let gone = expectation(description: "the confirmation went by itself")
+        let watch = toasts.$current.dropFirst().sink { if $0 == nil { gone.fulfill() } }
+        await fulfillment(of: [gone], timeout: 2)
+        watch.cancel()
         XCTAssertNil(toasts.current, "the confirmation went by itself")
     }
 
