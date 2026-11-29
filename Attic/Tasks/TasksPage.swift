@@ -1780,37 +1780,45 @@ struct TasksPage: View {
                                 // a row leaving fades and shrinks on the exit.
                                 .transition(AtticMotionScale.rowTransition(reduceMotion: design.reduceMotion))
                         } else {
-                            if dateGroup.showsHeader {
-                                // A row dragged into this day marks its header
-                                // (Adaptive picks), read in the header's own body.
-                                TasksDayDropHeader(drop: pointer.dayDrop, key: dateGroup.key) { targeted in
-                                    TasksGroupHeader(title: dateGroup.title, count: dateGroup.ids.count, folded: folded,
-                                                     overdue: dateGroup.isOverdue, isDropTarget: targeted) {
-                                        toggleGroup(dateGroup.key, on: tab, animation: design.reduceMotion ? AtticMotionScale.reducedChange : TasksDesignMetrics.curve(0.26))
+                            // One view per entry (scale-work audit #1): the
+                            // header and the next event share one root, so the
+                            // lazy list can count its entries without running
+                            // each one's builder; with 0, 1 or 2 views here a
+                            // page pass ran the row builder of every entry
+                            // above the shown rows.
+                            VStack(alignment: .leading, spacing: 0) {
+                                if dateGroup.showsHeader {
+                                    // A row dragged into this day marks its header
+                                    // (Adaptive picks), read in the header's own body.
+                                    TasksDayDropHeader(drop: pointer.dayDrop, key: dateGroup.key) { targeted in
+                                        TasksGroupHeader(title: dateGroup.title, count: dateGroup.ids.count, folded: folded,
+                                                         overdue: dateGroup.isOverdue, isDropTarget: targeted) {
+                                            toggleGroup(dateGroup.key, on: tab, animation: design.reduceMotion ? AtticMotionScale.reducedChange : TasksDesignMetrics.curve(0.26))
+                                        }
                                     }
+                                    .modifier(TasksLineHover(pointer: pointer, key: "group:" + dateGroup.key, tab: tab))
+                                    .onGeometryChange(for: CGRect.self) { $0.frame(in: Self.slotSpace(tab)) } action: { [pointer, tab, key = dateGroup.key] frame in
+                                        if tab == .now { pointer.setHeaderFrame(frame, for: key) }
+                                    }
+                                    .onDisappear { [pointer, tab, key = dateGroup.key] in
+                                        if tab == .now { pointer.setHeaderFrame(nil, for: key) }
+                                    }
+                                    .id("group:" + dateGroup.key)
+                                    .accessibilityIdentifier("tasks-group-\(dateGroup.key)")
                                 }
-                                .modifier(TasksLineHover(pointer: pointer, key: "group:" + dateGroup.key, tab: tab))
-                                .onGeometryChange(for: CGRect.self) { $0.frame(in: Self.slotSpace(tab)) } action: { [pointer, tab, key = dateGroup.key] frame in
-                                    if tab == .now { pointer.setHeaderFrame(frame, for: key) }
+                                // The next event at the top of Today (read-only; a
+                                // click opens that day on the Calendar page).
+                                if dateGroup.kind == .today, !folded, let event = model.nextEvent(on: tab) {
+                                    TasksNextEventRow(event: event, open: { model.openNextEvent() })
+                                        .modifier(TasksLineHover(pointer: pointer, key: "next-event", tab: tab))
+                                        .id("next-event")
                                 }
-                                .onDisappear { [pointer, tab, key = dateGroup.key] in
-                                    if tab == .now { pointer.setHeaderFrame(nil, for: key) }
-                                }
-                                .id("group:" + dateGroup.key)
-                                .accessibilityIdentifier("tasks-group-\(dateGroup.key)")
-                                // A new day's heading comes in once the one
-                                // it replaces in that place has moved on
-                                // (Accepted 2026-11-04: one state at a time).
-                                .transition(PanelTakeTurns.transition(reduceMotion: design.reduceMotion,
-                                                                      after: AtticMotionPreset.settle.duration * 0.6))
-                        }
-                            // The next event at the top of Today (read-only; a
-                            // click opens that day on the Calendar page).
-                            if dateGroup.kind == .today, !folded, let event = model.nextEvent(on: tab) {
-                                TasksNextEventRow(event: event, open: { model.openNextEvent() })
-                                    .modifier(TasksLineHover(pointer: pointer, key: "next-event", tab: tab))
-                                    .id("next-event")
-                        }
+                            }
+                            // A new day's heading comes in once the one it
+                            // replaces in that place has moved on (Accepted
+                            // 2026-11-04: one state at a time).
+                            .transition(PanelTakeTurns.transition(reduceMotion: design.reduceMotion,
+                                                                  after: AtticMotionPreset.settle.duration * 0.6))
                         }
                     }
                     if !query.isEmpty, !sections.open.isEmpty, let count = model.listSearchCount(for: tab) {
@@ -4871,8 +4879,15 @@ final class TasksDragSession {
     /// How many times a row's drag group was worked out.
     static var groupLookups = 0
 
+    /// How many times a page pass ran each row's builder (`cell()`): a lazy
+    /// list's `ForEach` runs it for the rows it builds, not for every entry
+    /// (scale-work audit #1).
+    static var passes: [TasksRowID: Int] = [:]
+
     static func notePass(_ row: TasksRowID, palette: AtticTagPalette) {
-        if records { passPalettes[row] = palette }
+        guard records else { return }
+        passPalettes[row] = palette
+        passes[row, default: 0] += 1
     }
 
     static func noteBuilder(_ row: TasksRowID, palette: AtticTagPalette) {
@@ -4902,6 +4917,7 @@ final class TasksDragSession {
         dragGroups = [:]
         builderPalettes = [:]
         passPalettes = [:]
+        passes = [:]
         leaves = [:]
         leafModels = [:]
         leafStates = [:]
@@ -5084,6 +5100,9 @@ struct TasksReorderCell<Row: View, Below: View>: View, Equatable {
             if drag?.id == id, drag?.landing != true { drag = nil }
             session.end()
         }
+        #if DEBUG
+        .environment(\.atticFocusCensusScope, "list")
+        #endif
     }
 
     private var gesture: some Gesture {
@@ -5563,7 +5582,9 @@ final class TasksPointer {
     }
 
     /// The pointer's point in the page, when it is over the rows' visible
-    /// part of the page's view.
+    /// part of the page's view and no open card covers it (MENU-HOVER-BEHIND:
+    /// a dropdown card is above the page in the same window, and hover
+    /// answers as a click does).
     private func hoverPoint() -> CGPoint? {
         let point: CGPoint
         if let pointerLocation {
@@ -5576,7 +5597,14 @@ final class TasksPointer {
         }
         let band = hoverBand()
         let bottom = (view?.bounds.height ?? .greatestFiniteMagnitude) - band.bottom
-        return point.y >= band.top && point.y <= bottom ? point : nil
+        guard point.y >= band.top && point.y <= bottom else { return nil }
+        if let view, let window = view.window {
+            let covered = MainActor.assumeIsolated {
+                AtticOverlayHostingView.covers(view.convert(point, to: nil), in: window)
+            }
+            if covered { return nil }
+        }
+        return point
     }
 
     /// The row or line under the pointer went: it is told so.
@@ -5722,9 +5750,24 @@ final class TasksPointerProbeView: NSView {
         addTrackingArea(NSTrackingArea(rect: .zero, options: Self.hoverTracking, owner: self, userInfo: nil))
     }
 
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if let window { NotificationCenter.default.removeObserver(self, name: AtticOverlayHostingView.coveringDidChange, object: window) }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         updateTrackingAreas()
+        if let window {
+            NotificationCenter.default.addObserver(self, selector: #selector(coveringDidChange),
+                                                   name: AtticOverlayHostingView.coveringDidChange, object: window)
+        }
+        pointer?.scheduleHoverUpdate(refreshingPointer: true)
+    }
+
+    /// A card opened, moved or closed over the page: a still pointer may
+    /// now be over it, or over a row again.
+    @objc private func coveringDidChange(_ notification: Notification) {
         pointer?.scheduleHoverUpdate(refreshingPointer: true)
     }
 
