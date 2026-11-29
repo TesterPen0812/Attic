@@ -132,6 +132,23 @@ final class NoteItem {
     static let initialRevisionToken = "initial"
 }
 
+// MARK: Reads that tell Observation nothing
+
+/// The stored values of the fields a row summary and a search excerpt need, read through
+/// `PersistentModel.getValue(forKey:)`: the same stored value the ordinary getter returns, without
+/// the `access(keyPath:)` call that registers the reader. For `StoredNoteDocument` only (see
+/// `NoteRecord.swift`); everything else reads a `NoteRecord`.
+extension NoteItem {
+    var storedRevisionIDUnobserved: UUID? { getValue(forKey: \.revisionID) }
+    var storedContentFingerprintUnobserved: String? { getValue(forKey: \.contentFingerprint) }
+    var storedContentFormatUnobserved: Int { getValue(forKey: \.contentFormat) }
+    var storedContentUnobserved: Data? { getValue(forKey: \.contentStorage) }
+    var storedPlainTextUnobserved: String { getValue(forKey: \.plainText) }
+    var storedImageCountUnobserved: Int { getValue(forKey: \.imageCount) }
+    var storedFileCountUnobserved: Int { getValue(forKey: \.fileCount) }
+    var storedFirstFileNameUnobserved: String? { getValue(forKey: \.firstFileName) }
+}
+
 #if DEBUG
 extension NoteItem {
     /// Test seam (content-scale guards): every persisted key path, taken from the schema so a new

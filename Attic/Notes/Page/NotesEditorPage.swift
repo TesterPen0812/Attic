@@ -221,7 +221,9 @@ struct NotesEditorPage: View {
             #endif
             // A task's page opened from All notes grows from its row or card.
             uiState.growOriginProviders[.notes] = { [weak library, noteStore] taskID in
-                guard let library, let note = noteStore.notes.first(where: { $0.taskID == taskID }) else { return nil }
+                // The item's row is its writing note's (`NotesLibraryModel.oneRowPerItem`).
+                guard let library, let note = noteStore.itemWritingIDs[taskID].flatMap({ noteStore.record(withID: $0) })
+                        ?? noteStore.orderedRecords().first(where: { $0.taskID == taskID }) else { return nil }
                 return library.reveal.growOrigin(for: note.id, board: library.layout == .board, title: note.title)
             }
             // Back from a task's page opened in All notes: its search is
@@ -237,7 +239,7 @@ struct NotesEditorPage: View {
                 installPageCommands()
             }
             library.failedDraftText = { [controller, noteStore] id in
-                guard noteStore.note(withID: id) == nil,
+                guard noteStore.record(withID: id) == nil,
                       let draft = controller.failedDrafts.first(where: { $0.noteID == id }) else { return nil }
                 return NoteTextExport.plainText(draft.engine.document())
             }
@@ -505,7 +507,7 @@ struct NotesEditorPage: View {
 
     private func libraryGrowOrigin(_ noteID: UUID) -> AtticGrowOrigin? {
         library.reveal.growOrigin(for: noteID, board: library.layout == .board,
-                                  title: noteStore.note(withID: noteID)?.title ?? "")
+                                  title: noteStore.record(withID: noteID)?.title ?? "")
     }
 
     /// A note opening from its card or row: the card grows at the click.
@@ -1026,7 +1028,7 @@ struct NotesEditorPage: View {
             if library.query == query { library.clearSearch() }
             return
         }
-        if let taskID = noteStore.note(withID: id)?.taskID {
+        if let taskID = noteStore.record(withID: id)?.taskID {
             if controller.openTaskPage?(taskID) == true {
                 controller.libraryQueryAcrossTaskPage = query.isEmpty ? nil : query
                 controller.pendingLibraryTaskRoute = taskID
@@ -1034,7 +1036,7 @@ struct NotesEditorPage: View {
                 return
             }
         }
-        if let draft = controller.failedDrafts.first(where: { $0.noteID == id }), noteStore.note(withID: id) == nil {
+        if let draft = controller.failedDrafts.first(where: { $0.noteID == id }), noteStore.record(withID: id) == nil {
             if controller.openFailedDraft(sessionID: draft.id), library.query == query {
                 library.clearSearch()
             }
@@ -1095,7 +1097,7 @@ struct NotesEditorPage: View {
                            store: NoteStore) async -> CommandOutcome {
         if await controller.undoLibraryDurably(expectedStepID: step) { return .applied }
         if controller.libraryUndoStepID != step {
-            if store.note(withID: noteID) != nil { return .applied }
+            if store.record(withID: noteID) != nil { return .applied }
             return .failed(CommandFailure(String(localized: "This note can no longer be restored here. It is in Recently Deleted."),
                                           canRetry: false))
         }
@@ -1128,13 +1130,13 @@ struct NotesEditorPage: View {
         // note: an item in Tasks shows its own page instead).
         // A draft not saved yet is an ordinary note too (slice B's rule).
         if editable, let makeTask = controller.makeTaskFromNote {
-            commands += noteStore.note(withID: id) == nil
+            commands += noteStore.record(withID: id) == nil
                 ? TaskNoteConversion.commands(taskID: nil, hasWriting: true, isSubtask: false, add: { makeTask(id) }, remove: {})
                 : Self.oneItemCommands(noteID: id, noteStore: noteStore, controller: controller, taskStore: taskStore) {
                     makeTask(id)
                 }
         }
-        let pinned = noteStore.note(withID: id)?.isPinned ?? false
+        let pinned = noteStore.record(withID: id)?.isPinned ?? false
         commands.append(AtticMenuCommand(pinned ? "Unpin from Top" : "Pin to Top", isDisabled: !session.isPersisted && session.isUntouchedDraft,
                                          identifier: "notes-menu-pin") {
             controller.setPinned(!pinned, noteID: id)
@@ -1224,12 +1226,16 @@ struct NotesEditorPage: View {
     /// for an ordinary note.
     static func oneItemCommands(noteID: UUID, noteStore: NoteStore, controller: NotesPageController,
                                 taskStore: TaskStore?, add: @escaping () -> Void) -> [AtticMenuCommand] {
-        guard let stored = noteStore.note(withID: noteID) else { return [] }
+        guard let stored = noteStore.record(withID: noteID) else { return [] }
         if let taskID = stored.taskID {
             guard let remove = controller.removeFromTasks else { return [] }
+            // A row of All notes: from the values its library keeps, so the row's body reads no
+            // model object and fetches nothing. Anything they do not cover asks the stores.
+            let known = controller.liveLibraryModel?.itemFacts(taskID: taskID, noteID: noteID, store: noteStore)
             return TaskNoteConversion.commands(taskID: taskID,
-                hasWriting: TaskNoteConversion.hasWriting(taskID, in: ModelContext(noteStore.container)),
-                isSubtask: taskStore?.listedTask(withID: taskID)?.parentID != nil, add: {}, remove: { remove(taskID) })
+                hasWriting: known?.hasWriting ?? TaskNoteConversion.hasWriting(taskID, in: ModelContext(noteStore.container)),
+                isSubtask: known?.isSubtask ?? (taskStore?.listedTask(withID: taskID)?.parentID != nil),
+                add: {}, remove: { remove(taskID) })
         }
         guard controller.makeTaskFromNote != nil else { return [] }
         return TaskNoteConversion.commands(taskID: nil, hasWriting: true, isSubtask: false, add: add, remove: {})
@@ -1239,7 +1245,7 @@ struct NotesEditorPage: View {
                                    picked: TagPicks, hue: @escaping (String) -> AtticTagHue?,
                                    filter: @escaping (String) -> Void, open: @escaping (UUID) -> Void,
                                    delete: @escaping (UUID) -> Void, toasts: PanelToastCenter? = nil) -> [AtticMenuCommand] {
-        let stored = noteStore.note(withID: id)
+        let stored = noteStore.record(withID: id)
         let pinned = stored?.isPinned ?? false
         let conversion = oneItemCommands(noteID: id, noteStore: noteStore, controller: controller, taskStore: taskStore) {
             guard let add = controller.makeTaskFromNote else { return }
@@ -1249,7 +1255,9 @@ struct NotesEditorPage: View {
         }
         // An item in Tasks filters by its task's live tags (the plan's
         // effective item tags); an ordinary note by its own.
-        let tags = stored?.taskID.flatMap { taskStore?.listedTask(withID: $0)?.tags } ?? stored?.tags ?? []
+        let known = stored?.taskID.flatMap { controller.liveLibraryModel?.itemFacts(taskID: $0, noteID: id, store: noteStore) }
+        let tags = (known != nil ? known?.tags : stored?.taskID.flatMap { taskStore?.listedTask(withID: $0)?.tags })
+            ?? stored?.tags ?? []
         // A dimmed row says why (one-item plan, "Menus and keyboard").
         let notSaved = String(localized: "Not saved yet")
         var pin = AtticMenuCommand(pinned ? "Unpin from Top" : "Pin to Top", startsSection: true, identifier: "notes-row-pin") {

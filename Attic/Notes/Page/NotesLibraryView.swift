@@ -381,7 +381,7 @@ struct NotesLibraryView: View {
     }
 
     private func hoverMenu(for id: UUID) -> [AtticMenuCommand] {
-        Self.hoverMenu(rowCommands(id), pinned: store.note(withID: id)?.isPinned ?? false)
+        Self.hoverMenu(rowCommands(id), pinned: store.record(withID: id)?.isPinned ?? false)
     }
 
     /// The row's actions menu under its ⋯ (or under the pointer when the
@@ -454,7 +454,7 @@ struct NotesLibraryView: View {
                     .modifier(AtticDeleteGapMotion(
                         ids: model.orderedIDs(groups),
                         travel: AtticMotionPreset.settle.animation(reduceMotion: design.reduceMotion),
-                        isDeleted: { store.note(withID: $0) == nil }))
+                        isDeleted: { store.record(withID: $0) == nil }))
                 } else {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         preamble(groups)
@@ -499,7 +499,7 @@ struct NotesLibraryView: View {
                     .modifier(AtticDeleteGapMotion(
                         ids: model.orderedIDs(model.unfolded(groups)),
                         travel: AtticMotionPreset.settle.animation(reduceMotion: design.reduceMotion),
-                        isDeleted: { store.note(withID: $0) == nil }))
+                        isDeleted: { store.record(withID: $0) == nil }))
                 }
             }
             .contentMargins(.top, restTop, for: .scrollContent)
@@ -776,7 +776,7 @@ private struct PreparedNotesBoardCard: View, Equatable {
         let _ = NotesLibraryView.rowBodyEvaluations += 1
         #endif
         NotesBoardCard(details: library.libraryRow(row, store: store),
-                       pinned: store.note(withID: row.id)?.isPinned ?? false,
+                       pinned: store.record(withID: row.id)?.isPinned ?? false,
                        isSelected: isSelected, isHighlighted: isHighlighted,
                        commands: commands, anchors: anchors, onShowActions: onShowActions, onOpen: onOpen)
     }

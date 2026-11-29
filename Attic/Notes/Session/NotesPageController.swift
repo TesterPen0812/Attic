@@ -865,6 +865,8 @@ final class NotesPageController: ObservableObject {
 
     private var newestRecovered: NoteSession?
     private var isPageVisible = false
+    /// All notes' rows are on screen: the page is shown and rests on its library.
+    var showsLibraryRows: Bool { isPageVisible && isLibraryPresented }
     /// New Note from the menu bar before the page first appeared: honoured
     /// by `start()` (after a recovered draft, which always opens first).
     private var pendingNewNote = false
