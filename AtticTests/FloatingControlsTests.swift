@@ -38,6 +38,25 @@ final class FloatingControlsTests: XCTestCase {
                        "no tuning where there is no blur")
     }
 
+    /// The blur test preview's switch: on by default, kept only by a
+    /// tuning preview, always on elsewhere.
+    func testTopEdgeBlurSwitchIsOnByDefaultAndKeptOnlyByAPreview() throws {
+        let suite = "AtticEdgeBlurLabTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let preview = AtticEdgeBlurLab(defaults: defaults, isPreview: true, blurAvailable: true)
+        XCTAssertTrue(preview.isEnabled, "on by default")
+        preview.isEnabled = false
+        XCTAssertEqual(defaults.object(forKey: AtticEdgeBlurLab.enabledKey) as? Bool, false)
+        XCTAssertFalse(AtticEdgeBlurLab(defaults: defaults, isPreview: true, blurAvailable: true).isEnabled, "kept")
+
+        let product = AtticEdgeBlurLab(defaults: defaults, isPreview: false, blurAvailable: true)
+        XCTAssertTrue(product.isEnabled, "a product identity ignores a stored value")
+        product.isEnabled = false
+        XCTAssertEqual(defaults.object(forKey: AtticEdgeBlurLab.enabledKey) as? Bool, false, "and keeps nothing new")
+    }
+
     /// The owner's 10-17 decision: content shows under every control,
     /// blurred at the top (sharp at the bottom since 10-22), with no fade hiding it, on every surface: no surface fade
     /// over the blur on an opaque panel, and no content fade on a

@@ -1,3 +1,13 @@
+## 2026-11-29 · Blur test preview: a Top-edge blur switch (preview branch only)
+
+`AtticEdgeBlurLab.isEnabled` (key `AtticEdgeBlurEnabled`), offered as
+"Top-edge blur" at the top of Settings › General › Motion Lab in tuning
+previews only, on by default. Off removes `AtticVariableBlur` from every
+`AtticEdgeBlurBackdrop`, so no blur view, backdrop layer or sampling is
+left; the glass bars, the solid Reduce Transparency surface and the layout
+are unchanged. Built for the owner to feel the scroll with and without the
+blur; branch `preview/blur-toggle`, not for merge.
+
 ## 2026-11-27 · A squircle's path is built once per shape and rect
 
 `Squircle.path(in:)` (Attic/Design) keeps the path it builds, keyed on the

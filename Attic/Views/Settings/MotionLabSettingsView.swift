@@ -12,6 +12,9 @@ struct MotionLabSettingsGroup: View {
             identifier: "settings-motion-lab"
         ) {
             if edgeBlur.offersTuning {
+                AtticSwitchRow(title: "Top-edge blur", isOn: $edgeBlur.isEnabled,
+                               identifier: "setting-edge-blur-enabled")
+                AtticGroupDivider()
                 AtticSliderRow(label: "Edge blur strength", valueText: String(format: "%.1f pt", edgeBlur.radius),
                                value: $edgeBlur.radius, range: AtticEdgeBlurLab.radiusRange, step: 0.5,
                                identifier: "setting-edge-blur-radius")

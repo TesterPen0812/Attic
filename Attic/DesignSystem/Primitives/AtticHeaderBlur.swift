@@ -65,6 +65,16 @@ final class AtticEdgeBlurLab: ObservableObject {
     @Published var reach: Double {
         didSet { defaults?.set(reach, forKey: Self.reachKey) }
     }
+    /// Whether the top-edge variable blur draws at all (blur test preview,
+    /// owner, 2026-11-29: feel the scroll with and without it). Off removes
+    /// the blur view, its backdrop layer and its sampling; nothing else
+    /// moves. Always on outside a tuning preview.
+    @Published var isEnabled: Bool {
+        didSet {
+            defaults?.set(isEnabled, forKey: Self.enabledKey)
+            NSLog("AtticEdgeBlur: top-edge blur %@", isEnabled ? "on" : "off")
+        }
+    }
     static let radiusRange: ClosedRange<Double> = 0.5...20
     static let reachRange: ClosedRange<Double> = 0...48
 
@@ -72,6 +82,7 @@ final class AtticEdgeBlurLab: ObservableObject {
     private let defaults: UserDefaults?
     static let radiusKey = "AtticEdgeBlurRadius"
     static let reachKey = "AtticEdgeBlurReach"
+    static let enabledKey = "AtticEdgeBlurEnabled"
 
     init(defaults: UserDefaults, isPreview: Bool, blurAvailable: Bool = AtticVariableBlur.isAvailable) {
         offersTuning = isPreview && blurAvailable
@@ -82,6 +93,22 @@ final class AtticEdgeBlurLab: ObservableObject {
         let storedReach = offersTuning ? defaults.object(forKey: Self.reachKey) as? Double : nil
         reach = storedReach.map { min(max($0, Self.reachRange.lowerBound), Self.reachRange.upperBound) }
             ?? Double(AtticEdgeBlurMetrics.reach)
+        isEnabled = offersTuning ? (defaults.object(forKey: Self.enabledKey) as? Bool ?? true) : true
+        if offersTuning { observeBlurSwitchSeam() }
+    }
+
+    /// Check seam (blur test preview): `<bundle id>.edgeBlur.on` / `.off`,
+    /// posted as distributed notifications, set the same `isEnabled` the
+    /// Settings switch binds to, so a scripted check can flip it with no
+    /// pointer or keyboard.
+    private func observeBlurSwitchSeam() {
+        guard let id = Bundle.main.bundleIdentifier else { return }
+        let center = DistributedNotificationCenter.default()
+        for (suffix, value) in [("on", true), ("off", false)] {
+            center.addObserver(forName: Notification.Name("\(id).edgeBlur.\(suffix)"), object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { AtticEdgeBlurLab.shared.isEnabled = value }
+            }
+        }
     }
 }
 
@@ -158,7 +185,7 @@ struct AtticEdgeBlurBackdrop: View {
         let alignment: Alignment = edge == .top ? .top : .bottom
         ZStack(alignment: alignment) {
             if Self.blurs(design) {
-                if Self.blursEdge(edge) { AtticVariableBlur(radius: CGFloat(lab.radius), edge: edge) }
+                if lab.isEnabled, Self.blursEdge(edge) { AtticVariableBlur(radius: CGFloat(lab.radius), edge: edge) }
             } else if Self.drawsSolidSurface(design) {
                 solidSurface(height: height)
             }
@@ -282,6 +309,20 @@ final class AtticVariableBlurView: NSView {
 
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    /// Blur views in a window now (blur test preview's check log).
+    static var inWindowCount = 0
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        let inWindow = window != nil
+        if inWindow != countedInWindow {
+            countedInWindow = inWindow
+            Self.inWindowCount += inWindow ? 1 : -1
+            NSLog("AtticEdgeBlur: blur view %@ window, in windows now %d, backdrop %@",
+                  inWindow ? "joined" : "left", Self.inWindowCount, backdrop.map { String(describing: type(of: $0)) } ?? "none")
+        }
+    }
+    private var countedInWindow = false
 
     override func layout() {
         super.layout()
