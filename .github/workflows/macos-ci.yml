@@ -95,7 +95,7 @@ jobs:
 
   fka:
     needs: validate-inputs
-    if: ${{ (github.event_name != 'workflow_dispatch' || inputs.lane == 'fka' || inputs.lane == 'full') && !inputs.ui_tests }}
+    if: ${{ false }}  # SCRATCH (never merge)
     name: Focused Full Keyboard Access verification
     runs-on: macos-26
     timeout-minutes: 40
@@ -199,7 +199,7 @@ jobs:
 
   round-trips:
     needs: validate-inputs
-    if: ${{ inputs.lane != 'costs' && inputs.lane != 'fka' && !inputs.ui_tests }}
+    if: ${{ false }}  # SCRATCH (never merge)
     name: Generated models, matrices, stress, and Notes round trips
     runs-on: macos-26
     # The complete successful generated suite plus compilation exceeded the
@@ -247,7 +247,7 @@ jobs:
 
   notes-seeds:
     needs: validate-inputs
-    if: ${{ inputs.lane != 'costs' && inputs.lane != 'fka' && !inputs.ui_tests }}
+    if: ${{ false }}  # SCRATCH (never merge)
     name: Notes editor generated seed ${{ matrix.seed }}
     runs-on: macos-26
     # Each seed replays the complete history after every generated command.
@@ -294,7 +294,7 @@ jobs:
 
   macos:
     needs: validate-inputs
-    if: ${{ inputs.lane != 'costs' && inputs.lane != 'fka' && !inputs.ui_tests }}
+    if: ${{ false }}  # SCRATCH (never merge)
     name: Build, test, and analyze Attic for macOS
     runs-on: macos-26
     timeout-minutes: 180
@@ -693,64 +693,87 @@ jobs:
   unit-continuation:
     needs: validate-inputs
     if: ${{ inputs.lane != 'costs' && inputs.lane != 'fka' && !inputs.ui_tests }}
-    name: Required macOS unit continuation (P-Z and exhaustive first mouse)
+    name: SCRATCH draw-backlog trunk red, head targeted, optimized picture timing
     runs-on: macos-26
-    timeout-minutes: 75
+    timeout-minutes: 170
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       TEST_RUNNER_ATTIC_KEY_WINDOW_TESTS: "1"
     steps:
       - uses: actions/checkout@v5
-      - name: Build local-only continuation test host
+        with:
+          fetch-depth: 0
+      - name: SCRATCH trunk alone with the V-02 and V-14 tests (never merge)
+        timeout-minutes: 50
+        run: |
+          T="$RUNNER_TEMP/AtticTrunk"
+          git worktree add --detach "$T" a77bc719cd4ac9199ca70aa5c274d6f09b22743c
+          git show ef0af7881bb1ed8ada47d196a046162a4b87e401:AtticTests/Draw3PageTests.swift > "$T/AtticTests/Draw3PageTests.swift"
+          git -C "$T" diff --stat | tail -2
+          (cd "$T" && Scripts/xcodebuild_locked.sh build-for-testing -project Attic.xcodeproj -scheme Attic \
+            -configuration Local -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/DDTrunk" \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= > "$RUNNER_TEMP/trunk-build.log" 2>&1) || { tail -40 "$RUNNER_TEMP/trunk-build.log"; exit 1; }
+          (cd "$T" && Scripts/sign_crash_harness.zsh "$RUNNER_TEMP/DDTrunk/Build/Products/Local/AtticUnitTestHost.app")
+          only=()
+          for t in testV14APastedPictureIsSelectedAndTheEarlierSelectionLetGo testV14DroppedPicturesAreSelectedFromAnyTool \
+                   testV14ALatePictureNeverTakesTheSelectionFromWhatIsOpenNow testV02CommandCGivesOtherAppsAPictureAndDrawItsObjects \
+                   testV02CommandXGivesOtherAppsAPictureOfWhatWasCut testV02CommandCOnOneImageGivesItsOriginalBytes \
+                   testV02APictureThatCannotBeMadeLeavesDrawsObjects testV02ALatePictureNeverOverwritesANewerCopy; do
+            only+=(-only-testing:AtticTests/Draw3PageTests/$t)
+          done
+          (cd "$T" && Scripts/xcodebuild_locked.sh test-without-building -project Attic.xcodeproj -scheme Attic \
+            -configuration Local -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/DDTrunk" \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 360 -maximum-test-execution-time-allowance 360 \
+            CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO "${only[@]}" > "$RUNNER_TEMP/trunk-test.log" 2>&1) && echo "SCRATCH_TRUNK exit=0" || echo "SCRATCH_TRUNK exit=$?"
+          grep -E "Test Case .*(passed|failed)|error: -\[|Executed [0-9]+ test" "$RUNNER_TEMP/trunk-test.log" | sed 's/^/SCRATCH_TRUNK /' | cut -c1-400
+          rm -rf "$RUNNER_TEMP/DDTrunk"
+      - name: SCRATCH merged head, targeted Draw classes (never merge)
+        id: head
+        timeout-minutes: 60
         run: |
           Scripts/xcodebuild_locked.sh build-for-testing -project Attic.xcodeproj -scheme Attic \
-            -configuration Local -destination 'platform=macOS' \
-            -derivedDataPath "$RUNNER_TEMP/AtticUnitContinuation" \
-            CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
-          Scripts/sign_crash_harness.zsh "$RUNNER_TEMP/AtticUnitContinuation/Build/Products/Local/AtticUnitTestHost.app"
-      - name: Run every continuation unit suite
-        timeout-minutes: 55
-        run: |
-          python3 Scripts/ci_unit_shards.py --continuation-only > "$RUNNER_TEMP/AtticUnitContinuation.only"
-          continuation_only=()
-          while IFS= read -r selector; do continuation_only+=("$selector"); done < "$RUNNER_TEMP/AtticUnitContinuation.only"
-          test "${#continuation_only[@]}" -gt 0
-          # 43338111674: O14 max 233.731 s. Allow 360 s per test (1.5x), then
-          # restart the host and continue with the next test.
+            -configuration Local -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/DDHead" \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= > "$RUNNER_TEMP/head-build.log" 2>&1 || { tail -40 "$RUNNER_TEMP/head-build.log"; exit 1; }
+          Scripts/sign_crash_harness.zsh "$RUNNER_TEMP/DDHead/Build/Products/Local/AtticUnitTestHost.app"
+          only=()
+          for c in Draw3PageTests Draw3BoardTests DrawBoardViewTests DrawDataSafetyTests DrawInputTests DrawPageModelTests \
+                   DrawStoreContractTests DrawThumbnailAppearanceTests; do
+            only+=(-only-testing:AtticTests/$c)
+          done
+          status=0
           Scripts/xcodebuild_locked.sh test-without-building -project Attic.xcodeproj -scheme Attic \
-            -configuration Local -destination 'platform=macOS' \
-            -derivedDataPath "$RUNNER_TEMP/AtticUnitContinuation" \
-            -resultBundlePath "$RUNNER_TEMP/AtticUnitContinuation.xcresult" \
-            -test-timeouts-enabled YES \
-            -default-test-execution-time-allowance 360 \
-            -maximum-test-execution-time-allowance 360 \
-            CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO \
-            "${continuation_only[@]}"
-      - name: Print continuation unit-test summary
+            -configuration Local -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/DDHead" \
+            -resultBundlePath "$RUNNER_TEMP/Head.xcresult" \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 360 -maximum-test-execution-time-allowance 360 \
+            CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO "${only[@]}" > "$RUNNER_TEMP/head-test.log" 2>&1 || status=$?
+          echo "SCRATCH_HEAD exit=$status"
+          grep -E "Test Case .*(V02|V14).*(passed|failed)|Test Case .*failed|error: -\[|Executed [0-9]+ test" "$RUNNER_TEMP/head-test.log" | sed 's/^/SCRATCH_HEAD /' | cut -c1-400
+          xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/Head.xcresult" --format json | python3 -c 'import json,sys; s=json.load(sys.stdin); print("SCRATCH_HEAD summary", {k: s.get(k) for k in ("totalTestCount","passedTests","failedTests","skippedTests","expectedFailures")})' || true
+          rm -rf "$RUNNER_TEMP/DDHead"
+          exit $status
+      - name: SCRATCH optimized promised-picture render time (never merge)
         if: always()
+        timeout-minutes: 50
         run: |
-          if [ ! -d "$RUNNER_TEMP/AtticUnitContinuation.xcresult" ]; then
-            echo "No continuation result bundle: the host build or the run step failed before tests ran." | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          xcrun xcresulttool get test-results summary \
-            --path "$RUNNER_TEMP/AtticUnitContinuation.xcresult" --format json > "$RUNNER_TEMP/unit-continuation-summary.json"
-          python3 Scripts/ci_required_checks.py --test-summary "$RUNNER_TEMP/unit-continuation-summary.json"
-          python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); assert s["passedTests"]>0 and s["failedTests"]==0 and s["expectedFailures"]==0' "$RUNNER_TEMP/unit-continuation-summary.json"
-      - name: Upload continuation XCTest result
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos-unit-continuation-${{ github.sha }}
-          path: |
-            ${{ runner.temp }}/AtticUnitContinuation.xcresult
-            ${{ runner.temp }}/unit-continuation-summary.json
-          if-no-files-found: error
-          retention-days: 7
+          Scripts/xcodebuild_locked.sh build-for-testing -project Attic.xcodeproj -scheme Attic \
+            -configuration Local -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/DDOpt" \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
+            SWIFT_OPTIMIZATION_LEVEL=-O SWIFT_COMPILATION_MODE=wholemodule ENABLE_DEBUG_DYLIB=NO \
+            ENABLE_TESTABILITY=YES ENABLE_HARDENED_RUNTIME=NO > "$RUNNER_TEMP/opt-build.log" 2>&1 || { tail -40 "$RUNNER_TEMP/opt-build.log"; exit 1; }
+          Scripts/sign_crash_harness.zsh "$RUNNER_TEMP/DDOpt/Build/Products/Local/AtticUnitTestHost.app"
+          echo "SCRATCH_OPT build: configuration=Local SWIFT_OPTIMIZATION_LEVEL=-O SWIFT_COMPILATION_MODE=wholemodule ENABLE_DEBUG_DYLIB=NO ENABLE_TESTABILITY=YES sha=$GITHUB_SHA $(sw_vers -productVersion) $(sysctl -n machdep.cpu.brand_string)"
+          status=0
+          Scripts/xcodebuild_locked.sh test-without-building -project Attic.xcodeproj -scheme Attic \
+            -configuration Local -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/DDOpt" \
+            CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO \
+            -only-testing:AtticTests/DrawPicturePromiseTimingScratch > "$RUNNER_TEMP/opt-test.log" 2>&1 || status=$?
+          echo "SCRATCH_OPT exit=$status"
+          grep -E "SCRATCH_TIMING|Test Case .*(passed|failed)|error: -\[" "$RUNNER_TEMP/opt-test.log" | cut -c1-500
+          exit $status
 
   release-build:
     needs: validate-inputs
-    if: ${{ inputs.lane != 'costs' && inputs.lane != 'fka' && !inputs.ui_tests }}
+    if: ${{ false }}  # SCRATCH (never merge)
     name: Release build (local-only, ad hoc)
     runs-on: macos-26
     # A whole-module Release build takes 33-38 min on a shared macos-26 runner
@@ -770,7 +793,7 @@ jobs:
 
   required:
     needs: [validate-inputs, macos, round-trips, notes-seeds, unit-continuation, release-build]
-    if: ${{ always() && inputs.lane != 'costs' && inputs.lane != 'fka' && !inputs.ui_tests }}
+    if: ${{ false }}  # SCRATCH (never merge)
     name: Require macOS and generated coverage
     runs-on: ubuntu-latest
     steps:
@@ -788,7 +811,7 @@ jobs:
 
   ui:
     needs: validate-inputs
-    if: ${{ inputs.lane != 'fast' && inputs.lane != 'costs' && inputs.lane != 'fka' }}
+    if: ${{ false }}  # SCRATCH (never merge)
     name: macOS UI tests (${{ matrix.shard }} of 3)
     runs-on: macos-26
     timeout-minutes: 50
@@ -894,7 +917,7 @@ jobs:
 
   costs:
     needs: validate-inputs
-    if: ${{ inputs.lane != 'fast' && inputs.lane != 'fka' && !inputs.ui_tests }}
+    if: ${{ false }}  # SCRATCH (never merge)
     name: Optimized costs and opt-in soak retention gates
     runs-on: macos-26
     # The four serial -O builds took 59-84 min (runs 44868042052,
@@ -1137,7 +1160,7 @@ jobs:
 
   performance:
     needs: validate-inputs
-    if: ${{ inputs.lane != 'fast' && inputs.lane != 'costs' && inputs.lane != 'fka' && !inputs.ui_tests }}
+    if: ${{ false }}  # SCRATCH (never merge)
     name: Observe seeded performance on a fresh macOS runner
     runs-on: macos-26
     timeout-minutes: 180
@@ -1225,7 +1248,7 @@ jobs:
 
   appearance:
     needs: validate-inputs
-    if: ${{ inputs.lane != 'fast' && inputs.lane != 'costs' && inputs.lane != 'fka' && !inputs.ui_tests }}
+    if: ${{ false }}  # SCRATCH (never merge)
     name: Design system appearance matrix (${{ matrix.shard }} of 4)
     runs-on: macos-26
     timeout-minutes: 45
@@ -1286,7 +1309,7 @@ jobs:
   iphone:
     needs: validate-inputs
     name: Build Attic for iPhone Simulator
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_iphone && inputs.lane != 'fast' && inputs.lane != 'costs' && inputs.lane != 'fka' && !inputs.ui_tests }}
+    if: ${{ false }}  # SCRATCH (never merge)
     runs-on: macos-26
     timeout-minutes: 45
     env:
@@ -1403,7 +1426,7 @@ jobs:
 
   canvas-lab:
     needs: validate-inputs
-    if: ${{ inputs.lane != 'costs' && inputs.lane != 'fka' && !inputs.ui_tests }}
+    if: ${{ false }}  # SCRATCH (never merge)
     name: Canvas lab headless renderer and analysis
     runs-on: macos-26
     timeout-minutes: 15

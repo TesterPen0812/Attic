@@ -1697,3 +1697,83 @@ final class Draw3Gate: @unchecked Sendable {
         waiting.forEach { $0.resume() }
     }
 }
+
+// SCRATCH (never merge): main-thread time of the promised ⌘C picture (AUDIT-V-02),
+// the work DrawPicturePromise does when another app asks for the PNG.
+@MainActor
+final class DrawPicturePromiseTimingScratch: XCTestCase {
+    /// A photo-like picture: noise, so decode and encode do real work.
+    private static func photo(width: Int, height: Int, seed: UInt64) -> Data {
+        var state = seed
+        var bytes = [UInt8](repeating: 255, count: width * height * 4)
+        for i in stride(from: 0, to: bytes.count, by: 4) {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            let v = state >> 24
+            bytes[i] = UInt8(truncatingIfNeeded: v); bytes[i + 1] = UInt8(truncatingIfNeeded: v >> 8)
+            bytes[i + 2] = UInt8(truncatingIfNeeded: v >> 16)
+        }
+        let provider = CGDataProvider(data: Data(bytes) as CFData)!
+        let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
+        let out = NSMutableData()
+        let destination = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return out as Data
+    }
+
+    private static func board(shapes: Int, columns: Int, pictures: Int) -> [DrawObject] {
+        var objects: [DrawObject] = []
+        let kinds = DrawShape.allCases
+        for i in 0..<shapes {
+            let x = Double(i % columns) * 80, y = Double(i / columns) * 80
+            objects.append(DrawObject(frame: DrawFrame(x: x, y: y, width: 60, height: 44), zIndex: Int64(i),
+                                      content: .shape(kinds[i % kinds.count])))
+        }
+        for p in 0..<pictures {
+            let data = photo(width: 2000, height: 1500, seed: UInt64(p + 1))
+            objects.append(DrawObject(frame: DrawFrame(x: Double(p) * 320, y: 40, width: 300, height: 225),
+                                      zIndex: Int64(shapes + p),
+                                      content: .image(DrawImage(original: data, pixelWidth: 2000, pixelHeight: 1500,
+                                                                contentType: UTType.jpeg.identifier))))
+        }
+        return objects
+    }
+
+    private func time(_ label: String, objects: [DrawObject], original: Data? = nil) {
+        var ms: [Double] = []
+        var bytes = 0
+        for _ in 0..<10 {
+            let item = NSPasteboardItem()
+            let promise = DrawPicturePromise(objects: objects, dark: false, original: original)
+            let start = DispatchTime.now().uptimeNanoseconds
+            promise.pasteboard(nil, item: item, provideDataForType: .png)
+            ms.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+            bytes = item.data(forType: .png)?.count ?? 0
+        }
+        XCTAssertGreaterThan(bytes, 0, "\(label): a picture was made")
+        let sorted = ms.sorted()
+        let median = (sorted[4] + sorted[5]) / 2
+        #if DEBUG
+        let debug = 1
+        #else
+        let debug = 0
+        #endif
+        let px = DrawExport.bounds(objects).flatMap(DrawExport.pngPixelSize).map { "\(Int($0.width))x\(Int($0.height))" } ?? "orig"
+        print(String(format: "SCRATCH_TIMING %@ objects=%ld px=%@ png=%ldB median=%.2fms worst=%.2fms first=%.2fms debug=%ld runs=%@",
+                     label, objects.count, px, bytes, median, sorted[9], ms[0], debug,
+                     ms.map { String(format: "%.1f", $0) }.joined(separator: ",")))
+    }
+
+    func testPromisedPictureRenderTime() {
+        time("small", objects: Self.board(shapes: 10, columns: 5, pictures: 1))
+        time("large", objects: Self.board(shapes: 400, columns: 20, pictures: 5))
+        let one = Self.photo(width: 2000, height: 1500, seed: 9)
+        let image = DrawObject(frame: DrawFrame(x: 0, y: 0, width: 300, height: 225),
+                               content: .image(DrawImage(original: one, pixelWidth: 2000, pixelHeight: 1500,
+                                                         contentType: UTType.jpeg.identifier)))
+        time("one-jpeg", objects: [image], original: one)
+    }
+}
