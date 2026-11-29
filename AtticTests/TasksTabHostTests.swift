@@ -1417,8 +1417,8 @@ final class TasksTabHostTests: XCTestCase {
 
     /// The user's sequence (judged "no worse than the trunk"): ↓ on Now,
     /// a rename, then a switch: the switch saves the rename and Later is
-    /// shown, as on the trunk. Where ↓ goes next is pinned in
-    /// `TasksRound13Tests` (KB-DOWN-AFTER-RENAME-SWITCH).
+    /// shown, as on the trunk. Where ↓ goes next (Later's first row) is
+    /// asserted in `TasksRound13Tests` (KB-DOWN-AFTER-RENAME-SWITCH).
     func testOwnershipRenameIsSavedByTheSwitch() throws {
         try keyWindowOnly()
         let hosted = try warmed()

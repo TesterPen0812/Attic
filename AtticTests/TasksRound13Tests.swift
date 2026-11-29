@@ -39,10 +39,12 @@ final class TasksRound13Tests: XCTestCase {
 
     /// host-boundary.md §5.1 row, as the user's sequence: a rename on Now,
     /// a switch to Later (which saves it), then ↓. Wanted: a Later row takes
-    /// the keyboard. Today no row does, on step 1 as on the trunk
-    /// (`4b55a9e8`, the same test): pinned, KB-DOWN-AFTER-RENAME-SWITCH. Its
-    /// fix flips this assertion.
-    func testDownAfterASwitchThatSavedARenameIsPinned() throws {
+    /// the keyboard, the first one, as after a plain switch, through Later's
+    /// list: the keyboard is in Later's host (no title editor kept it), and
+    /// the cursor, the selection and Later's list target are on that row.
+    /// KB-DOWN-AFTER-RENAME-SWITCH was pinned here as "no row" (the trunk
+    /// raced: flake audit #23); PR 92 round 2 asserts the wanted row.
+    func testDownAfterASwitchThatSavedARenameReachesTheFirstLaterRow() throws {
         try requireKeyWindowTests()
         let hosted = try Hosted(height: 520)
         defer { hosted.close() }
@@ -54,8 +56,46 @@ final class TasksRound13Tests: XCTestCase {
         XCTAssertEqual(hosted.model.editingTitleID, row, "the rename is open")
         hosted.go(to: .backlog)
         XCTAssertNil(hosted.model.editingTitleID, "the switch saved the rename")
+        try assertDownReachesTheFirstLaterRow(hosted, "a switch that saved a rename")
+    }
+
+    /// After a switch to Later: no row has the cursor and the keyboard is in
+    /// Later's list (its host, not a field); ↓ then puts the cursor and the
+    /// selection on Later's first row, and Later's list target holds the
+    /// keyboard. Prints `KB_DOWN_ROW` (the row ↓ reached) for the CI log.
+    func assertDownReachesTheFirstLaterRow(_ hosted: Hosted, _ name: String,
+                                           file: StaticString = #filePath, line: UInt = #line) throws {
+        let later = hosted.model.rows(for: .backlog).map(\.id)
+        let first = try XCTUnwrap(later.first, "harness: Later has rows", file: file, line: line)
+        XCTAssertEqual(hosted.model.tab, .backlog, "harness: \(name): Later is shown", file: file, line: line)
+        XCTAssertNil(hosted.model.keyboardFocus, "\(name): no row has the cursor before ↓", file: file, line: line)
+        let responder = hosted.window.firstResponder
+        let editors = editableTextViews(in: hosted.window.contentView).map { view in
+            "\(type(of: view))(hidden=\(view.isHiddenOrHasHiddenAncestor) id=\(view.accessibilityIdentifier()) field=\((view.delegate as? NSView)?.accessibilityIdentifier() ?? "-"))"
+        }
+        let inLater = keyboardIsInNowList(hosted)
+        print("KB_DOWN_ROW \(name) before responder=\(responder.map { String(describing: type(of: $0)) } ?? "nil") inShownList=\(inLater) editors=\(editors)")
+        XCTAssertFalse(responder is NSTextView, "\(name): no field kept the keyboard: \(String(describing: responder))", file: file, line: line)
+        XCTAssertTrue(inLater, "\(name): the keyboard is in Later's list", file: file, line: line)
         hosted.press("\u{F701}", keyCode: 125)
-        XCTAssertNil(hosted.model.keyboardFocus?.page, "KB-DOWN-AFTER-RENAME-SWITCH: today ↓ reaches no row (pinned; the fix makes it a Later row)")
+        let focus = hosted.model.keyboardFocus
+        let index = focus.flatMap { focus in later.firstIndex(of: focus.id) }
+        let nowIndex = focus.flatMap { focus in hosted.model.rows(for: .now).map(\.id).firstIndex(of: focus.id) }
+        let holds = TasksRowFocusLink.current?.holds(.backlog) ?? false
+        let besides = TasksRowFocusLink.current?.tabsHoldingFocus(besides: .backlog) ?? []
+        print("KB_DOWN_ROW \(name) after page=\(focus.map { "\($0.page)" } ?? "nil") id=\(focus?.id.uuidString ?? "nil") laterIndex=\(index.map(String.init) ?? "nil") nowIndex=\(nowIndex.map(String.init) ?? "nil") selection=\(hosted.model.selection.map { later.firstIndex(of: $0).map(String.init) ?? "other" }) holdsLater=\(holds) holdingBesides=\(besides.map(\.rawValue))")
+        XCTAssertEqual(focus?.page, TasksTab.backlog.rawValue, "\(name): ↓ reaches a Later row", file: file, line: line)
+        XCTAssertEqual(focus?.id, first, "\(name): Later's first row (Later index \(index.map(String.init) ?? "nil"))", file: file, line: line)
+        XCTAssertEqual(hosted.model.selection, [first], "\(name): the selection is on that row", file: file, line: line)
+        XCTAssertTrue(holds, "\(name): Later's list target holds the keyboard", file: file, line: line)
+        XCTAssertEqual(besides, [], "\(name): no other tab's list target holds it", file: file, line: line)
+    }
+
+    /// The editable text views in `view` (a title editor left behind).
+    func editableTextViews(in view: NSView?) -> [NSTextView] {
+        guard let view else { return [] }
+        let own = (view as? NSTextView).flatMap { $0.isEditable ? [$0] : nil } ?? []
+        return own + view.subviews.flatMap { editableTextViews(in: $0) }
     }
 
     /// host-boundary.md §5.1 row: a responder in the panel outside the tabs
@@ -916,7 +956,10 @@ extension TasksRound13Tests {
     /// trunk (Air tk-trunk.log 24 Nov 22:0x, `TK_SWITCH … after-switch`):
     /// no row has the cursor after any of them; the ↓ that follows reaches
     /// a row after the plain switch and the switch back, and none after
-    /// the other two (the two §5.1 pins).
+    /// the other two (the two §5.1 pins). PR 92 round 2: after the switch
+    /// that saved a rename the ↓ reaches a Later row, the wanted row of
+    /// KB-DOWN-AFTER-RENAME-SWITCH (the trunk raced there: flake audit
+    /// #23); the switch made while the panel was not key stays pinned.
     func testNoRowHasTheCursorAfterATabSwitchAsOnTheTrunk() throws {
         try requireKeyWindowTests()
         func start() throws -> Hosted {
@@ -945,7 +988,7 @@ extension TasksRound13Tests {
             XCTAssertEqual(hosted.model.editingTitleID, row, "harness: the rename is open")
             hosted.go(to: .backlog)
             XCTAssertNil(hosted.model.editingTitleID, "harness: the switch saved the rename")
-            check("a switch that saved a rename", hosted, tab: .backlog, downReachesARow: false)
+            check("a switch that saved a rename", hosted, tab: .backlog, downReachesARow: true)
         }
         do {
             let hosted = try start()
