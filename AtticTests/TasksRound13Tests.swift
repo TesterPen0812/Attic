@@ -52,9 +52,12 @@ final class TasksRound13Tests: XCTestCase {
         hosted.model.beginEditingTitle(row)
         hosted.spin(0.4)
         XCTAssertEqual(hosted.model.editingTitleID, row, "the rename is open")
+        hosted.kbBegin("rename")
         hosted.go(to: .backlog)
+        Hosted.kbLog("after-go")
         XCTAssertNil(hosted.model.editingTitleID, "the switch saved the rename")
         hosted.press("\u{F701}", keyCode: 125)
+        hosted.kbEnd()
         XCTAssertNil(hosted.model.keyboardFocus?.page, "KB-DOWN-AFTER-RENAME-SWITCH: today ↓ reaches no row (pinned; the fix makes it a Later row)")
     }
 
@@ -943,7 +946,10 @@ extension TasksRound13Tests {
             hosted.model.beginEditingTitle(row)
             hosted.spin(0.4)
             XCTAssertEqual(hosted.model.editingTitleID, row, "harness: the rename is open")
+            hosted.kbBegin("table-rename")
             hosted.go(to: .backlog)
+            Hosted.kbLog("after-go")
+            defer { hosted.kbEnd() }
             XCTAssertNil(hosted.model.editingTitleID, "harness: the switch saved the rename")
             check("a switch that saved a rename", hosted, tab: .backlog, downReachesARow: false)
         }
@@ -965,7 +971,10 @@ extension TasksRound13Tests {
         do {
             let hosted = try start()
             defer { hosted.close() }
+            hosted.kbBegin("table-plain")
             hosted.go(to: .backlog)
+            Hosted.kbLog("after-go")
+            defer { hosted.kbEnd() }
             check("a plain switch", hosted, tab: .backlog, downReachesARow: true)
         }
         do {

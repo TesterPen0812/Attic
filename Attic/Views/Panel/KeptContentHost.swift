@@ -23,6 +23,7 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
     var isInteractive = true {
         didSet {
             guard isInteractive != oldValue else { return }
+            Self.kbTraceForScratch?("host \(Unmanaged.passUnretained(self).toOpaque()) isInteractive=\(isInteractive) responder=\(String(describing: window?.firstResponder.map { type(of: $0) }))", false)
             if isInteractive {
                 cameIntoUse = true
                 claimKeyboard()
@@ -384,7 +385,11 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
     /// host, never from a text editor (add bar, search, a rename), a
     /// dropdown or menu, the panel's own host (its tab bar's ←/→), or while
     /// the panel is not key. A refusal is left alone.
+    // SCRATCH KB_TRACE (never merge).
+    nonisolated(unsafe) static var kbTraceForScratch: ((String, Bool) -> Void)?
+
     private func claimKeyboard() {
+        Self.kbTraceForScratch?("host \(Unmanaged.passUnretained(self).toOpaque()) claimKeyboard key=\(window?.isKeyWindow ?? false) responder=\(String(describing: window?.firstResponder.map { type(of: $0) })) isWindow=\(window?.firstResponder === window)", true)
         guard claimsKeyboard else { return joinKeyViewLoop() }
         guard let window, window.isKeyWindow else { return }
         let responder = window.firstResponder
@@ -429,6 +434,7 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
     /// had no taker: the panel's host refused first responder (trace run
     /// on `2904c288`).
     private func releaseKeyboard() {
+        Self.kbTraceForScratch?("host \(Unmanaged.passUnretained(self).toOpaque()) releaseKeyboard responder=\(String(describing: window?.firstResponder.map { type(of: $0) }))", false)
         guard let window, let responder = window.firstResponder as? NSView,
               responder === self || responder.isDescendant(of: self) else { return }
         window.makeFirstResponder(nil)
