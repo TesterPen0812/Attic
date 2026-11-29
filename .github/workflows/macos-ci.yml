@@ -721,15 +721,22 @@ jobs:
               -maximum-test-execution-time-allowance 360 \
               CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO "$@" || status=1
           }
-          for i in 1 2 3 4 5; do
-            echo "SCRATCH_REPEAT focused $i"
-            run -only-testing:AtticTests/TasksRound13Tests/testDownAfterASwitchThatSavedARenameIsPinned \
-                -only-testing:AtticTests/TasksRound13Tests/testNoRowHasTheCursorAfterATabSwitchAsOnTheTrunk
+          for i in 1 2 3; do
+            echo "SCRATCH_REPEAT addend $i"
+            run -only-testing:AtticTests/TasksBreadthGuardTests/testScratchAddEndTwoSettles \
+                -only-testing:AtticTests/TasksBreadthGuardTests/testScratchAddEndSettled
           done
-          for i in 1 2; do
-            echo "SCRATCH_REPEAT classes $i"
-            run -only-testing:AtticTests/TasksRound13Tests -only-testing:AtticTests/TasksBreadthGuardTests
-          done
+          if grep -q ROW_END AtticTests/TasksBreadthGuardTests.swift; then
+            for i in 1 2 3; do
+              echo "SCRATCH_REPEAT rowbodies plain $i"
+              run -only-testing:AtticTests/TasksBreadthGuardTests/testRowBodiesPerOperationAtOwnerSizeAreOnlyTheRowsInvolved
+            done
+            export TEST_RUNNER_ATTIC_SCRATCH_END_SETTLES=8
+            for i in 1 2; do
+              echo "SCRATCH_REPEAT rowbodies settled $i"
+              run -only-testing:AtticTests/TasksBreadthGuardTests/testRowBodiesPerOperationAtOwnerSizeAreOnlyTheRowsInvolved
+            done
+          fi
           exit $status
 
   release-build:
