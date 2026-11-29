@@ -1943,8 +1943,20 @@ final class TasksBreadthGuardTests: XCTestCase {
         let end = max(0, (scroll.documentView?.bounds.height ?? 0) - scroll.contentView.bounds.height)
         scroll.contentView.scroll(to: CGPoint(x: 0, y: end))
         scroll.reflectScrolledClipView(scroll.contentView)
+        func endState(_ label: String) {
+            let now = model.rows(for: .now).map(\.id)
+            let drawn = now.enumerated().filter { pointer.frame(for: TasksRowID(tab: .now, id: $0.element)) != nil }.map(\.offset)
+            print("ROW_END \(label) end=\(end) y=\(scroll.contentView.bounds.origin.y) doc=\(scroll.documentView?.bounds.height ?? -1) clip=\(scroll.contentView.bounds.height) drawn=\(drawn.count) [\(drawn.first ?? -1)...\(drawn.last ?? -1)] passes=\(TasksCellBodyCounts.passes.values.reduce(0, +))")
+        }
+        endState("scrolled")
         settle(hosting)
+        endState("settle1")
         settle(hosting)
+        endState("settle2")
+        if let extra = ProcessInfo.processInfo.environment["ATTIC_SCRATCH_END_SETTLES"].flatMap(Int.init) {
+            for index in 0..<extra { RunLoop.current.run(until: Date().addingTimeInterval(0.1)); settle(hosting); endState("extra\(index)") }
+        }
+        defer { endState("after") }
         measure("add_end", involved: [], trunk: 32) {
             XCTAssertNotNil(library.createTasks([TaskDraft(title: "Added with the end shown")]))
         }
