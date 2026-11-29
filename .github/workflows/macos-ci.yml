@@ -729,6 +729,7 @@ jobs:
           rm -rf "$RUNNER_TEMP/DDTrunk"
       - name: SCRATCH merged head, targeted Draw classes (never merge)
         id: head
+        if: always()
         timeout-minutes: 60
         run: |
           Scripts/xcodebuild_locked.sh build-for-testing -project Attic.xcodeproj -scheme Attic \
@@ -770,6 +771,16 @@ jobs:
           echo "SCRATCH_OPT exit=$status"
           grep -E "SCRATCH_TIMING|Test Case .*(passed|failed)|error: -\[" "$RUNNER_TEMP/opt-test.log" | cut -c1-500
           exit $status
+      - name: SCRATCH upload logs (never merge)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scratch-draw-backlog-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/*.log
+            ${{ runner.temp }}/Head.xcresult
+          if-no-files-found: warn
+          retention-days: 7
 
   release-build:
     needs: validate-inputs
