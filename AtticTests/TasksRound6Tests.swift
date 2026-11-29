@@ -477,6 +477,7 @@ final class Hosted {
 
     // SCRATCH KB_TRACE (never merge).
     static var kbTrace: String?
+    static var kbStacks = true
     static var kbStart = Date()
     static var kbObservation: NSKeyValueObservation?
     static func kbDescribe(_ responder: NSResponder?, _ window: NSWindow?) -> String {
@@ -493,7 +494,7 @@ final class Hosted {
         guard let name = kbTrace else { return }
         let t = String(format: "%.4f", Date().timeIntervalSince(kbStart))
         print("KB_TRACE \(name) t=\(t) ev=\(NSApp.currentEvent.map { "\($0.type.rawValue)" } ?? "nil") \(message)")
-        if stack {
+        if stack, kbStacks {
             for (index, frame) in Thread.callStackSymbols.dropFirst(2).prefix(45).enumerated() {
                 print("KB_STACK \(name) \(index) \(frame)")
             }
