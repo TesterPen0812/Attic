@@ -1147,7 +1147,7 @@ final class NotesPageController: ObservableObject {
         let edits: [NotePendingEdit]
         do {
             edits = try store.readPendingEdits(noteID: session.noteID,
-                taskID: session.pendingTaskID ?? store.note(withID: session.noteID)?.taskID)
+                taskID: session.pendingTaskID ?? store.record(withID: session.noteID)?.taskID)
         } catch {
             store.reportProposalReadFailure(error)
             return proposalStatusCache[session.noteID]?.agent
@@ -1186,7 +1186,7 @@ final class NotesPageController: ObservableObject {
         if session.isImporting { items.append(.importing) }
         if let notice = session.noticeValue { items.append(.notice(notice)) }
         if let reason = session.readOnlyReason { items.append(.readOnly(reason.message)) }
-        if let note = store.note(withID: session.noteID), let editor = note.externalEditorName, let time = note.externalEditedAt {
+        if let note = store.record(withID: session.noteID), let editor = note.externalEditorName, let time = note.externalEditedAt {
             items.append(.editedBy(editor, time))
         }
         return items
