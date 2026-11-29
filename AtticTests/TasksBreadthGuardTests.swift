@@ -1810,7 +1810,11 @@ final class TasksBreadthGuardTests: XCTestCase {
         // near the screen (reminders-rea §6 cost (e)): not this PR's target,
         // so its builder runs are held to the trunk's count, measured with
         // this counter on bcc4169b (1f70901b's copy, 28 Nov 21:39): search
-        // that hides 10, add at the top 15, add with the end shown 32.
+        // that hides 10, add at the top 15. Add with the end shown 68, from
+        // rest (the trunk's copy 54f7a144, run 46259729853, 3 of 3). The 32
+        // first written here was the count while the rows shown before the
+        // jump to the end were still leaving, on the trunk and on this
+        // branch alike (the same rows in both states, run 46255236846).
         func measure(_ name: String, involved explicit: Set<UUID>, trunk: Int? = nil, _ action: () -> Void) {
             let builderBase = TasksCellBodyCounts.passes, wrapperBase = TasksCellBodyCounts.evaluations
             let pageBase = TasksPageRenderProbe.bodyRuns, listBase = TasksPageRenderProbe.listBodyRuns
@@ -1831,7 +1835,15 @@ final class TasksBreadthGuardTests: XCTestCase {
             let wrappers = added(TasksCellBodyCounts.evaluations, wrapperBase)
             // The rows that came into view, left it, or left the list
             // while shown (a leaving row's frame stays through its exit).
-            let involved = explicit.union(after.symmetricDifference(before)).union(before.subtracting(listed))
+            var involved = explicit.union(after.symmetricDifference(before)).union(before.subtracting(listed))
+            // On the legs held to the trunk's count only: a row the lazy stack
+            // builds for the first time in the turn, beside the screen, runs
+            // its wrapper once as part of that build (the row just above the
+            // rows shown, when a task is added with the end shown; the trunk
+            // does the same, run 46259729853). Its builder runs stay counted.
+            if trunk != nil {
+                involved.formUnion(wrappers.keys.filter { $0.tab == .now && wrapperBase[$0, default: 0] == 0 }.map(\.id))
+            }
             let builderRuns = builders.values.reduce(0, +), wrapperRuns = wrappers.values.reduce(0, +)
             let otherBuilders = Set(builders.keys.map(\.id)).subtracting(involved).count
             let otherWrappers = Set(wrappers.keys.map(\.id)).subtracting(involved).count
@@ -1941,7 +1953,14 @@ final class TasksBreadthGuardTests: XCTestCase {
         scroll.reflectScrolledClipView(scroll.contentView)
         settle(hosting)
         settle(hosting)
-        measure("add_end", involved: [], trunk: 32) {
+        // The rows shown before the jump keep their frames for a few frames
+        // more, on the clock. The add is counted from rest, once they are
+        // gone: counted earlier it read 32, later 68, by the runner's speed.
+        let shownBeforeTheJump = Array(model.rows(for: .now).prefix(30).map(\.id))
+        settle(hosting, until: { drawnRows(pointer, shownBeforeTheJump).isEmpty })
+        settle(hosting)
+        settle(hosting)
+        measure("add_end", involved: [], trunk: 68) {
             XCTAssertNotNil(library.createTasks([TaskDraft(title: "Added with the end shown")]))
         }
         // It lands at the top, off screen while the end is shown: listed, not drawn.
