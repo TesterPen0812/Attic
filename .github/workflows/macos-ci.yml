@@ -95,7 +95,7 @@ jobs:
 
   fka:
     needs: validate-inputs
-    if: ${{ (github.event_name != 'workflow_dispatch' || inputs.lane == 'fka' || inputs.lane == 'full') && !inputs.ui_tests }}
+    if: ${{ false }}  # SCRATCH (never merge)
     name: Focused Full Keyboard Access verification
     runs-on: macos-26
     timeout-minutes: 40
@@ -199,7 +199,7 @@ jobs:
 
   round-trips:
     needs: validate-inputs
-    if: ${{ inputs.lane != 'costs' && inputs.lane != 'fka' && !inputs.ui_tests }}
+    if: ${{ false }}  # SCRATCH (never merge)
     name: Generated models, matrices, stress, and Notes round trips
     runs-on: macos-26
     # The complete successful generated suite plus compilation exceeded the
@@ -247,7 +247,7 @@ jobs:
 
   notes-seeds:
     needs: validate-inputs
-    if: ${{ inputs.lane != 'costs' && inputs.lane != 'fka' && !inputs.ui_tests }}
+    if: ${{ false }}  # SCRATCH (never merge)
     name: Notes editor generated seed ${{ matrix.seed }}
     runs-on: macos-26
     # Each seed replays the complete history after every generated command.
@@ -294,7 +294,7 @@ jobs:
 
   macos:
     needs: validate-inputs
-    if: ${{ inputs.lane != 'costs' && inputs.lane != 'fka' && !inputs.ui_tests }}
+    if: ${{ false }}  # SCRATCH (never merge)
     name: Build, test, and analyze Attic for macOS
     runs-on: macos-26
     timeout-minutes: 180
@@ -692,65 +692,86 @@ jobs:
 
   unit-continuation:
     needs: validate-inputs
-    if: ${{ inputs.lane != 'costs' && inputs.lane != 'fka' && !inputs.ui_tests }}
-    name: Required macOS unit continuation (P-Z and exhaustive first mouse)
+    if: ${{ true }}  # SCRATCH (never merge)
+    name: SCRATCH toast-undo labelled tests both sides, then targeted classes (never merge)
     runs-on: macos-26
-    timeout-minutes: 75
+    timeout-minutes: 175
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       TEST_RUNNER_ATTIC_KEY_WINDOW_TESTS: "1"
     steps:
       - uses: actions/checkout@v5
-      - name: Build local-only continuation test host
+        with:
+          fetch-depth: 0
+      - name: SCRATCH 1 merged head build and labelled tests
+        timeout-minutes: 45
         run: |
+          git log --oneline -1
           Scripts/xcodebuild_locked.sh build-for-testing -project Attic.xcodeproj -scheme Attic \
-            -configuration Local -destination 'platform=macOS' \
-            -derivedDataPath "$RUNNER_TEMP/AtticUnitContinuation" \
+            -configuration Local -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/M" \
             CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
-          Scripts/sign_crash_harness.zsh "$RUNNER_TEMP/AtticUnitContinuation/Build/Products/Local/AtticUnitTestHost.app"
-      - name: Run every continuation unit suite
-        timeout-minutes: 55
-        run: |
-          python3 Scripts/ci_unit_shards.py --continuation-only > "$RUNNER_TEMP/AtticUnitContinuation.only"
-          continuation_only=()
-          while IFS= read -r selector; do continuation_only+=("$selector"); done < "$RUNNER_TEMP/AtticUnitContinuation.only"
-          test "${#continuation_only[@]}" -gt 0
-          # 43338111674: O14 max 233.731 s. Allow 360 s per test (1.5x), then
-          # restart the host and continue with the next test.
+          Scripts/sign_crash_harness.zsh "$RUNNER_TEMP/M/Build/Products/Local/AtticUnitTestHost.app"
           Scripts/xcodebuild_locked.sh test-without-building -project Attic.xcodeproj -scheme Attic \
-            -configuration Local -destination 'platform=macOS' \
-            -derivedDataPath "$RUNNER_TEMP/AtticUnitContinuation" \
-            -resultBundlePath "$RUNNER_TEMP/AtticUnitContinuation.xcresult" \
-            -test-timeouts-enabled YES \
-            -default-test-execution-time-allowance 360 \
-            -maximum-test-execution-time-allowance 360 \
+            -configuration Local -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/M" \
+            -resultBundlePath "$RUNNER_TEMP/L.xcresult" -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 360 -maximum-test-execution-time-allowance 360 \
             CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO \
-            "${continuation_only[@]}"
-      - name: Print continuation unit-test summary
+            -only-testing:AtticTests/ToastUndoExactStepTests/testToastUndoOfDeletedTaskLeavesOlderStepApplied -only-testing:AtticTests/ToastUndoExactStepTests/testStalePressTellsAndChangesNothing -only-testing:AtticTests/ToastUndoExactStepTests/testPressAfterUndoIsQuiet -only-testing:AtticTests/ToastUndoExactStepTests/testFailedSaveRollsBackAndRetries -only-testing:AtticTests/ToastUndoExactStepTests/testRetryAfterTheTaskWentLeavesOlderStepApplied -only-testing:AtticTests/ToastUndoExactStepTests/testCmdZWithoutToastStillSkipsObsolete -only-testing:AtticTests/ToastUndoExactStepTests/testReplicasBothDeletedElsewhere -only-testing:AtticTests/ToastUndoExactStepTests/testOnlyNewestReplicaDeletedElsewhere -only-testing:AtticTests/ToastUndoExactStepTests/testReplicasLiveUndoRestoresEveryRow -only-testing:AtticTests/ToastUndoExactStepTests/testUndoLatestStopsAtItsStep -only-testing:AtticTests/ToastUndoExactStepTests/testNotesDeleteToastStopsAtItsStep -only-testing:AtticTests/ComposerTests/testCreationToastNeverUndoesANewerStep -only-testing:AtticTests/ToastUndoExactStepTests/testExactUndoNeverCallsTheStepBelow -only-testing:AtticTests/ToastUndoExactStepTests/testExactReplayStopsAfterNamedStep -only-testing:AtticTests/ToastUndoExactStepTests/testToastNamesItsCommandsRecordedStep -only-testing:AtticTests/ToastUndoExactStepTests/testCmdZFollowsTheOfferOnlyWhileItOffersUndo 
+      - name: SCRATCH 1 print
+        if: always()
+        run: python3 .github/scratch/results.py "$RUNNER_TEMP/L.xcresult" merged-labelled ToastUndoExactStepTests/testToastUndoOfDeletedTaskLeavesOlderStepApplied ToastUndoExactStepTests/testStalePressTellsAndChangesNothing ToastUndoExactStepTests/testPressAfterUndoIsQuiet ToastUndoExactStepTests/testFailedSaveRollsBackAndRetries ToastUndoExactStepTests/testRetryAfterTheTaskWentLeavesOlderStepApplied ToastUndoExactStepTests/testCmdZWithoutToastStillSkipsObsolete ToastUndoExactStepTests/testReplicasBothDeletedElsewhere ToastUndoExactStepTests/testOnlyNewestReplicaDeletedElsewhere ToastUndoExactStepTests/testReplicasLiveUndoRestoresEveryRow ToastUndoExactStepTests/testUndoLatestStopsAtItsStep ToastUndoExactStepTests/testNotesDeleteToastStopsAtItsStep ComposerTests/testCreationToastNeverUndoesANewerStep ToastUndoExactStepTests/testExactUndoNeverCallsTheStepBelow ToastUndoExactStepTests/testExactReplayStopsAfterNamedStep ToastUndoExactStepTests/testToastNamesItsCommandsRecordedStep ToastUndoExactStepTests/testCmdZFollowsTheOfferOnlyWhileItOffersUndo || true
+      - name: SCRATCH 2 trunk a77bc719 plus red tests 9c409992
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 45
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/trunkred" a77bc719cd4ac9199ca70aa5c274d6f09b22743c
+          cd "$RUNNER_TEMP/trunkred"
+          git apply "$GITHUB_WORKSPACE/.github/scratch/red-tests.patch"
+          git log --oneline -1; git diff --stat | tail -1
+          Scripts/xcodebuild_locked.sh build-for-testing -project Attic.xcodeproj -scheme Attic \
+            -configuration Local -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/T" \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
+          Scripts/sign_crash_harness.zsh "$RUNNER_TEMP/T/Build/Products/Local/AtticUnitTestHost.app"
+          Scripts/xcodebuild_locked.sh test-without-building -project Attic.xcodeproj -scheme Attic \
+            -configuration Local -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/T" \
+            -resultBundlePath "$RUNNER_TEMP/R.xcresult" -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 360 -maximum-test-execution-time-allowance 360 \
+            CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO \
+            -only-testing:AtticTests/ToastUndoExactStepTests/testToastUndoOfDeletedTaskLeavesOlderStepApplied -only-testing:AtticTests/ToastUndoExactStepTests/testStalePressTellsAndChangesNothing -only-testing:AtticTests/ToastUndoExactStepTests/testPressAfterUndoIsQuiet -only-testing:AtticTests/ToastUndoExactStepTests/testFailedSaveRollsBackAndRetries -only-testing:AtticTests/ToastUndoExactStepTests/testRetryAfterTheTaskWentLeavesOlderStepApplied -only-testing:AtticTests/ToastUndoExactStepTests/testCmdZWithoutToastStillSkipsObsolete -only-testing:AtticTests/ToastUndoExactStepTests/testReplicasBothDeletedElsewhere -only-testing:AtticTests/ToastUndoExactStepTests/testOnlyNewestReplicaDeletedElsewhere -only-testing:AtticTests/ToastUndoExactStepTests/testReplicasLiveUndoRestoresEveryRow -only-testing:AtticTests/ToastUndoExactStepTests/testUndoLatestStopsAtItsStep -only-testing:AtticTests/ToastUndoExactStepTests/testNotesDeleteToastStopsAtItsStep -only-testing:AtticTests/ComposerTests/testCreationToastNeverUndoesANewerStep 
+      - name: SCRATCH 2 print
         if: always()
         run: |
-          if [ ! -d "$RUNNER_TEMP/AtticUnitContinuation.xcresult" ]; then
-            echo "No continuation result bundle: the host build or the run step failed before tests ran." | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          xcrun xcresulttool get test-results summary \
-            --path "$RUNNER_TEMP/AtticUnitContinuation.xcresult" --format json > "$RUNNER_TEMP/unit-continuation-summary.json"
-          python3 Scripts/ci_required_checks.py --test-summary "$RUNNER_TEMP/unit-continuation-summary.json"
-          python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); assert s["passedTests"]>0 and s["failedTests"]==0 and s["expectedFailures"]==0' "$RUNNER_TEMP/unit-continuation-summary.json"
-      - name: Upload continuation XCTest result
+          python3 .github/scratch/results.py "$RUNNER_TEMP/R.xcresult" trunk ToastUndoExactStepTests/testToastUndoOfDeletedTaskLeavesOlderStepApplied ToastUndoExactStepTests/testStalePressTellsAndChangesNothing ToastUndoExactStepTests/testPressAfterUndoIsQuiet ToastUndoExactStepTests/testFailedSaveRollsBackAndRetries ToastUndoExactStepTests/testRetryAfterTheTaskWentLeavesOlderStepApplied ToastUndoExactStepTests/testCmdZWithoutToastStillSkipsObsolete ToastUndoExactStepTests/testReplicasBothDeletedElsewhere ToastUndoExactStepTests/testOnlyNewestReplicaDeletedElsewhere ToastUndoExactStepTests/testReplicasLiveUndoRestoresEveryRow ToastUndoExactStepTests/testUndoLatestStopsAtItsStep ToastUndoExactStepTests/testNotesDeleteToastStopsAtItsStep ComposerTests/testCreationToastNeverUndoesANewerStep || true
+          rm -rf "$RUNNER_TEMP/T"
+      - name: SCRATCH 3 merged head targeted classes
+        if: always()
+        timeout-minutes: 80
+        run: |
+          Scripts/xcodebuild_locked.sh test-without-building -project Attic.xcodeproj -scheme Attic \
+            -configuration Local -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/M" \
+            -resultBundlePath "$RUNNER_TEMP/C.xcresult" -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 360 -maximum-test-execution-time-allowance 360 \
+            CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO \
+            -only-testing:AtticTests/AdaptiveCalendarEventTests -only-testing:AtticTests/AdaptiveTagsTests -only-testing:AtticTests/AgentActionsTests -only-testing:AtticTests/CalendarDayMarksTests -only-testing:AtticTests/CalendarEventWriteGuardTests -only-testing:AtticTests/CalendarEventWriterTests -only-testing:AtticTests/CalendarPageHostedTests -only-testing:AtticTests/CanvasAccessibilityTests -only-testing:AtticTests/CanvasAffordanceTruthTests -only-testing:AtticTests/CanvasDomainTests -only-testing:AtticTests/CanvasImageDropBatchTests -only-testing:AtticTests/CombinedFixRoundTests -only-testing:AtticTests/ComposerTests -only-testing:AtticTests/CornerRevealSettingsTests -only-testing:AtticTests/DrawLibraryTests -only-testing:AtticTests/DrawPageModelTests -only-testing:AtticTests/DurableSaveReadFailureTests -only-testing:AtticTests/HiddenPagesCountersTests -only-testing:AtticTests/NotesAuditTests -only-testing:AtticTests/NotesKeyboardUndoTests -only-testing:AtticTests/NotesPageRenderTests -only-testing:AtticTests/NotesSlice3bUITests -only-testing:AtticTests/NotesUndoMirrorCountGuardTests -only-testing:AtticTests/PanelIntegrationTests -only-testing:AtticTests/PanelLifecycleTests -only-testing:AtticTests/PanelPullOutHostedTests -only-testing:AtticTests/PanelPullOutTests -only-testing:AtticTests/PanelShellTests -only-testing:AtticTests/PanelUndoKeyTests -only-testing:AtticTests/Phase3RestartTests -only-testing:AtticTests/RoundO1RenderTests -only-testing:AtticTests/RoundO1Tests -only-testing:AtticTests/RoundO3ControlsTests -only-testing:AtticTests/SettingsPhase1Tests -only-testing:AtticTests/TaskFilesSliceTests -only-testing:AtticTests/TaskLifecycleSliceTests -only-testing:AtticTests/TaskNoteComposedHostTests -only-testing:AtticTests/TaskPageSliceTests -only-testing:AtticTests/TasksFiltersTests -only-testing:AtticTests/TasksGoingInHostedTests -only-testing:AtticTests/TasksGoingInTests -only-testing:AtticTests/TasksNextEventHostTests -only-testing:AtticTests/TasksPageModelTests -only-testing:AtticTests/TasksPanelDesignTests -only-testing:AtticTests/TasksReviewFixTests -only-testing:AtticTests/TasksRound10Tests -only-testing:AtticTests/TasksRound3StoreTests -only-testing:AtticTests/TasksRound3Tests -only-testing:AtticTests/TasksRound4Tests -only-testing:AtticTests/TasksRound5Tests -only-testing:AtticTests/ToastUndoExactStepTests -only-testing:AtticTests/TokenFieldUndoLifetimeTests -only-testing:AtticTests/UXAuditFixTests -only-testing:AtticTests/UndoInterleavingTests -only-testing:AtticTests/UndoOwnershipCountGuardTests -only-testing:AtticTests/UndoRouteTests -only-testing:AtticTests/WorkspaceCommitTests -only-testing:AtticTests/WorkspaceHistoryTests -only-testing:AtticTests/WorkspacePurgeTests -only-testing:AtticTests/WorkspaceTextReplayTests 
+      - name: SCRATCH 3 print
+        if: always()
+        run: python3 .github/scratch/results.py "$RUNNER_TEMP/C.xcresult" merged-classes || true
+      - name: SCRATCH upload results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: macos-unit-continuation-${{ github.sha }}
+          name: scratch-toast-undo-${{ github.sha }}
           path: |
-            ${{ runner.temp }}/AtticUnitContinuation.xcresult
-            ${{ runner.temp }}/unit-continuation-summary.json
-          if-no-files-found: error
+            ${{ runner.temp }}/L.xcresult
+            ${{ runner.temp }}/R.xcresult
+            ${{ runner.temp }}/C.xcresult
+          if-no-files-found: warn
           retention-days: 7
 
   release-build:
     needs: validate-inputs
-    if: ${{ inputs.lane != 'costs' && inputs.lane != 'fka' && !inputs.ui_tests }}
+    if: ${{ false }}  # SCRATCH (never merge)
     name: Release build (local-only, ad hoc)
     runs-on: macos-26
     # A whole-module Release build takes 33-38 min on a shared macos-26 runner
@@ -770,7 +791,7 @@ jobs:
 
   required:
     needs: [validate-inputs, macos, round-trips, notes-seeds, unit-continuation, release-build]
-    if: ${{ always() && inputs.lane != 'costs' && inputs.lane != 'fka' && !inputs.ui_tests }}
+    if: ${{ false }}  # SCRATCH (never merge)
     name: Require macOS and generated coverage
     runs-on: ubuntu-latest
     steps:
@@ -788,7 +809,7 @@ jobs:
 
   ui:
     needs: validate-inputs
-    if: ${{ inputs.lane != 'fast' && inputs.lane != 'costs' && inputs.lane != 'fka' }}
+    if: ${{ false }}  # SCRATCH (never merge)
     name: macOS UI tests (${{ matrix.shard }} of 3)
     runs-on: macos-26
     timeout-minutes: 50
@@ -894,7 +915,7 @@ jobs:
 
   costs:
     needs: validate-inputs
-    if: ${{ inputs.lane != 'fast' && inputs.lane != 'fka' && !inputs.ui_tests }}
+    if: ${{ false }}  # SCRATCH (never merge)
     name: Optimized costs and opt-in soak retention gates
     runs-on: macos-26
     # The four serial -O builds took 59-84 min (runs 44868042052,
@@ -1137,7 +1158,7 @@ jobs:
 
   performance:
     needs: validate-inputs
-    if: ${{ inputs.lane != 'fast' && inputs.lane != 'costs' && inputs.lane != 'fka' && !inputs.ui_tests }}
+    if: ${{ false }}  # SCRATCH (never merge)
     name: Observe seeded performance on a fresh macOS runner
     runs-on: macos-26
     timeout-minutes: 180
@@ -1225,7 +1246,7 @@ jobs:
 
   appearance:
     needs: validate-inputs
-    if: ${{ inputs.lane != 'fast' && inputs.lane != 'costs' && inputs.lane != 'fka' && !inputs.ui_tests }}
+    if: ${{ false }}  # SCRATCH (never merge)
     name: Design system appearance matrix (${{ matrix.shard }} of 4)
     runs-on: macos-26
     timeout-minutes: 45
@@ -1286,7 +1307,7 @@ jobs:
   iphone:
     needs: validate-inputs
     name: Build Attic for iPhone Simulator
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_iphone && inputs.lane != 'fast' && inputs.lane != 'costs' && inputs.lane != 'fka' && !inputs.ui_tests }}
+    if: ${{ false }}  # SCRATCH (never merge)
     runs-on: macos-26
     timeout-minutes: 45
     env:
@@ -1403,7 +1424,7 @@ jobs:
 
   canvas-lab:
     needs: validate-inputs
-    if: ${{ inputs.lane != 'costs' && inputs.lane != 'fka' && !inputs.ui_tests }}
+    if: ${{ false }}  # SCRATCH (never merge)
     name: Canvas lab headless renderer and analysis
     runs-on: macos-26
     timeout-minutes: 15
