@@ -2345,31 +2345,11 @@ final class NoteEditorEngine: NSObject, NSTextViewDelegate, NSTextStorageDelegat
                let own = attributes[.paragraphStyle] as? NSParagraphStyle {
                 attributes[.paragraphStyle] = Self.lineAfterBreakStyle(own)
             }
-            // AUDIT-N-22: a caret moved to a link's, a highlight's or inline
-            // code's edge (arrows, a click) types plain text there, as those
-            // marks end where they end. Inside the run they carry on, and a
-            // selection change made by typing keeps what the typing set.
+            // AUDIT-N-22: a click lands here outside any edit. A key's move
+            // reports inside the key's user-edit scope and is settled when
+            // that scope ends (`caretMovedWithoutEdit`).
             if selection.length == 0, userEditDepth == 0, engineEditDepth == 0, !history.isChangeInFlight {
-                let after = selection.location < NSMaxRange(line) && selection.location < textStorage.length
-                    ? textStorage.attributes(at: selection.location, effectiveRange: nil) : [:]
-                var dropped = false
-                for kind in [NoteMark.Kind.link, .highlight, .code] {
-                    guard let value = attributes[.noteMark(kind)] else { continue }
-                    if let next = after[.noteMark(kind)], (next as AnyObject).isEqual(value) { continue }
-                    attributes[.noteMark(kind)] = nil
-                    dropped = true
-                }
-                if dropped {
-                    // The line's own look, with the marks that carry on.
-                    let base = self.attributes(forParagraphAt: selection.location)
-                    for key in [NSAttributedString.Key.font, .backgroundColor, .underlineStyle, .underlineColor,
-                                .strikethroughStyle, .link, .foregroundColor, .kern] { attributes[key] = base[key] }
-                    let marks = Dictionary(uniqueKeysWithValues: NoteMark.Kind.allCases.compactMap { kind in
-                        attributes[.noteMark(kind)].map { (kind, $0) }
-                    })
-                    let font = base[.font] as? NSFont ?? style.bodyFont
-                    attributes.merge(style.markedAttributes(marks: marks, baseFont: font)) { _, new in new }
-                }
+                _ = endInlineRunsAtCaret(&attributes, selection: selection, line: line)
             }
             textView.typingAttributes = attributes
         }
@@ -2403,6 +2383,51 @@ final class NoteEditorEngine: NSObject, NSTextViewDelegate, NSTextStorageDelegat
         onSelectionChange?(selection)
         updateTextChecking()
         onCaretChange?()
+    }
+
+    /// AUDIT-N-22: a caret moved to a link's, a highlight's or inline
+    /// code's end types plain text there, as those marks end where they
+    /// end. Inside the run they carry on. Returns whether a mark dropped.
+    private func endInlineRunsAtCaret(_ attributes: inout [NSAttributedString.Key: Any], selection: NSRange,
+                                      line: NSRange) -> Bool {
+        let after = selection.location < NSMaxRange(line) && selection.location < textStorage.length
+            ? textStorage.attributes(at: selection.location, effectiveRange: nil) : [:]
+        var dropped = false
+        for kind in [NoteMark.Kind.link, .highlight, .code] {
+            guard let value = attributes[.noteMark(kind)] else { continue }
+            if let next = after[.noteMark(kind)], (next as AnyObject).isEqual(value) { continue }
+            attributes[.noteMark(kind)] = nil
+            dropped = true
+        }
+        guard dropped else { return false }
+        // The line's own look, with the marks that carry on.
+        let base = self.attributes(forParagraphAt: selection.location)
+        for key in [NSAttributedString.Key.font, .backgroundColor, .underlineStyle, .underlineColor,
+                    .strikethroughStyle, .link, .foregroundColor, .kern] { attributes[key] = base[key] }
+        let marks = Dictionary(uniqueKeysWithValues: NoteMark.Kind.allCases.compactMap { kind in
+            attributes[.noteMark(kind)].map { (kind, $0) }
+        })
+        let font = base[.font] as? NSFont ?? style.bodyFont
+        attributes.merge(style.markedAttributes(marks: marks, baseFont: font)) { _, new in new }
+        return true
+    }
+
+    /// AUDIT-N-22 (PR 94 B1): a person's key moved the caret and edited
+    /// nothing (→, ⌥→, ⌘→ and the like). AppKit reported that move inside
+    /// the key's user-edit scope, where a selection change may be typing's
+    /// own; now that the scope has ended with no edit, the move is a move,
+    /// as a click is, and ends a link, highlight or code run at the caret.
+    func caretMovedWithoutEdit() {
+        guard let textView, userEditDepth == 0, engineEditDepth == 0, !history.isChangeInFlight,
+              !history.isReplaying, !textView.hasMarkedText() else { return }
+        let selection = textView.selectedRange()
+        guard selection.length == 0, rangeIsInStorage(selection) else { return }
+        let line = lineRange(at: selection.location)
+        guard line.length > 0, line.location > 0, selection.location > line.location else { return }
+        var attributes = textView.typingAttributes
+        guard endInlineRunsAtCaret(&attributes, selection: selection, line: line) else { return }
+        textView.typingAttributes = attributes
+        updateTextChecking()
     }
 
     /// AppKit's substitutions are input settings, separate from spell

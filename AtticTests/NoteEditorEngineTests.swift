@@ -639,6 +639,57 @@ final class NoteEditorEngineTests: XCTestCase {
         }
     }
 
+    // AUDIT-N-22 (PR 94 review B1): the audit's moves were keys. A native
+    // →, ⌥→ or ⌘→ key event to the end of a link, a highlight or inline
+    // code, then a typed key, types plain text; a typed key inside the run
+    // still joins it.
+    func testAuditN22NativeArrowKeyToARunsEndTypesPlain() throws {
+        let right = "\u{F703}"
+        // (text, run, caret before the key, flags, caret after the key)
+        let moves: [(String, NSRange, Int, NSEvent.ModifierFlags, Int)] = [
+            ("go here now", NSRange(location: 3, length: 4), 8, [], 9),
+            ("go here now", NSRange(location: 3, length: 4), 5, .option, 9),
+            ("go here", NSRange(location: 3, length: 4), 4, .command, 9),
+        ]
+        for kind in [NoteMark.Kind.link, .highlight, .code] {
+            for (text, run, start, flags, end) in moves {
+                var body = NoteBlock.text(text)
+                body.marks = [NoteMark(kind, offset: run.location, length: run.length,
+                                       url: kind == .link ? "https://example.com" : nil)]
+                let (engine, view) = makeEngine(NoteDocument(blocks: [.text("T"), body]), window: true)
+                defer { engine.detachView() }
+                let window = try XCTUnwrap(view.window)
+                XCTAssertTrue(window.makeFirstResponder(view))
+                func key(_ characters: String, code: UInt16, flags: NSEvent.ModifierFlags = []) throws {
+                    view.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                        characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)))
+                }
+                let label = "\(kind) flags \(flags.rawValue)"
+                // "T\n" is 2: the run starts at 2 + run.location.
+                view.setSelectedRange(NSRange(location: start, length: 0))
+                try key(right, code: 124, flags: flags)
+                XCTAssertEqual(view.selectedRange(), NSRange(location: end, length: 0), label)
+                XCTAssertNil(view.typingAttributes[.noteMark(kind)], "\(label): the controls read plain typing")
+                XCTAssertNil(view.typingAttributes[.link], label)
+                XCTAssertNil(view.typingAttributes[.backgroundColor], label)
+                try key("x", code: 7)
+                var block = engine.document().blocks[1]
+                XCTAssertEqual(block.text, (text as NSString).replacingCharacters(in: NSRange(location: 7, length: 0), with: "x"), label)
+                XCTAssertEqual(block.marks.filter { $0.kind == kind }.map { NSRange(location: $0.offset, length: $0.length) },
+                               [run], "\(label): a key typed after the run is plain")
+                // A key typed inside the run, two native ← back, joins it.
+                try key("\u{F702}", code: 123)
+                try key("\u{F702}", code: 123)
+                XCTAssertEqual(view.selectedRange(), NSRange(location: end - 1, length: 0), label)
+                try key("y", code: 16)
+                block = engine.document().blocks[1]
+                XCTAssertEqual(block.marks.filter { $0.kind == kind }.map { NSRange(location: $0.offset, length: $0.length) },
+                               [NSRange(location: run.location, length: run.length + 1)], "\(label): a key typed inside the run joins it")
+            }
+        }
+    }
+
     // AUDIT-N-02: Copy's plain text reads like the note: numbers count and
     // a checklist item is "- [ ] text" (headings keep "##", as U18 pins). Search text
     // and the saved body keep their own form.
@@ -694,6 +745,29 @@ final class NoteEditorEngineTests: XCTestCase {
         type("xyz", view)
         let marks = engine.document().blocks[1].marks.filter { $0.kind == .highlight }
         XCTAssertEqual(marks.map { NSRange(location: $0.offset, length: $0.length) }, [NSRange(location: 4, length: 3)])
+    }
+
+    // AUDIT-N-22 guard (PR 94 B1): a highlight turned on at the caret keeps
+    // on through native typed keys and through a composed (input method)
+    // character, which the key-move rule must never take for a move.
+    func testAuditN22HighlightTurnedOnKeepsOnThroughNativeKeysAndComposition() throws {
+        let (engine, view) = makeEngine(NoteDocument(blocks: [.text("T"), .text("body")]), window: true)
+        defer { engine.detachView() }
+        let window = try XCTUnwrap(view.window)
+        XCTAssertTrue(window.makeFirstResponder(view))
+        view.setSelectedRange(NSRange(location: 6, length: 0))
+        XCTAssertTrue(engine.setHighlight(.yellow))
+        for (characters, code) in [("x", UInt16(7)), ("y", UInt16(16))] {
+            view.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)))
+        }
+        view.setMarkedText("k", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        view.insertText("k", replacementRange: NSRange(location: NSNotFound, length: 0))
+        type("z", view)
+        XCTAssertEqual(engine.document().blocks[1].text, "bodyxykz")
+        let marks = engine.document().blocks[1].marks.filter { $0.kind == .highlight }
+        XCTAssertEqual(marks.map { NSRange(location: $0.offset, length: $0.length) }, [NSRange(location: 4, length: 4)])
     }
 
     // Owner decision 2026-10-16: the palette owns a visible input client.

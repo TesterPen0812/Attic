@@ -932,6 +932,8 @@ final class NoteEditorTextView: NSTextView, NSAccessibilityCustomRotorItemSearch
             // just like typing. Moving without editing still ends a run.
             if generation == engine?.history.recordingGeneration, selectedRange() != selection {
                 engine?.history.breakCoalescing()
+                // AUDIT-N-22: the outermost scope settles a key's bare move.
+                if engine?.userEditDepth == 0 { engine?.caretMovedWithoutEdit() }
             }
         }
         return body()
