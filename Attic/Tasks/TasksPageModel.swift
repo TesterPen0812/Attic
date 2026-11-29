@@ -2382,7 +2382,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     func select(tab: TasksTab, bySwipe: Bool = false) {
         if !bySwipe { pagerSwipe.cancel() }
         guard tab != self.tab else { return }
-        guard IdleLatencyTrace.span("task_finish_editing", { finishEditing() }) else { return }
+        guard IdleLatencyTrace.span("task_finish_editing", { finishEditingForSwitch(to: tab) }) else { return }
         revealTab = nil
         // The person went elsewhere: a `show` still waiting for its Done log
         // page is dropped, never finished later by a scroll (round 5, F3).
@@ -2410,11 +2410,29 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         return true
     }
 
+    /// The page's hand to the leaving tab's editor (`TasksRowFocusLink.releaseEditor`).
+    var releaseEditorKeyboard: ((TasksTab) -> Void)?
+
+    /// `finishEditing` for a tab change (KB-DOWN-AFTER-RENAME-SWITCH): an
+    /// edit the switch saved also lets its field's keyboard go now, before
+    /// the tab changes. Its field lies in the leaving tab's host, and the
+    /// arriving host's claim is refused while a text editor holds the
+    /// keyboard (`KeptContentHostingView.claimKeyboard`): whether the field
+    /// had gone by then was a race (flake audit #23, PR 92 round 2 trace
+    /// 46240105774: the title field, then the window), so the keyboard
+    /// landed in Later's list on some runs and with no one on others.
+    private func finishEditingForSwitch(to destination: TasksTab) -> Bool {
+        let editing = editingTitleID != nil || newSubtaskParentID != nil || renamingSubtaskID != nil
+        guard finishEditing() else { return false }
+        if editing, destination != tab { releaseEditorKeyboard?(tab) }
+        return true
+    }
+
     /// Search (the menu-bar item): the Done page, with the keyboard in the
     /// search field at the top of its list.
     func beginSearch() {
         pagerSwipe.cancel()
-        guard finishEditing() else { return }
+        guard finishEditingForSwitch(to: .done) else { return }
         selection = []
         tab = .done
         revealTab = .done
@@ -2452,7 +2470,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         let target: TasksTab = task.listedStatus == .backlog ? .backlog : (archived || finishedToday ? .done : .now)
         // An edit that can't be saved keeps the page where it is: the
         // request is deferred (review 2) and the caller keeps it.
-        guard finishEditing() else { return .blocked }
+        guard finishEditingForSwitch(to: target) else { return .blocked }
         pendingReveal = nil
         tab = target
         revealTab = target

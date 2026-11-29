@@ -213,6 +213,9 @@ struct TasksPage: View {
         // The link writes only the tab in use (§5.1, KB-CLAIM-RACE).
         let _ = rowFocus.tabInUse = { [model] in model.tab }
         let _ = rowFocus.cursor = { [model] in model.keyboardFocus }
+        // A tab change that saved an edit: its field lets the keyboard go
+        // first (`TasksPageModel.finishEditingForSwitch`).
+        let _ = model.releaseEditorKeyboard = { [rowFocus] tab in rowFocus.releaseEditor(in: tab) }
         // Every pass hands the box this pass's page, so a key never acts on
         // an older one.
         let _ = keyHandler.handle = { press in pageKey(press) }
@@ -2292,6 +2295,11 @@ struct TasksPage: View {
         AtticTitleEditing(
             text: $model.editingTitle,
             commit: {
+                // An editor whose edit already ended (a tab change saved it,
+                // then let its field go) saves nothing and moves no cursor:
+                // `setFocus` stamps the tab shown, so a late commit would
+                // put the cursor on this row under the arriving tab.
+                guard model.editingTitleID == id else { return true }
                 let saved = model.commitTitleAcknowledged()
                 if saved { setFocus(id) }
                 return saved
@@ -4229,6 +4237,20 @@ final class TasksRowFocusLink {
         focusWrites += 1
         #endif
         binding.wrappedValue = holds
+    }
+
+    /// A tab change saved an edit on `tab` (the tab being left): a text
+    /// editor of that tab's host that still holds the keyboard gives it to
+    /// no one now, so the arriving host's claim is made from no one
+    /// (`KeptContentHostingView.claimKeyboard`) and not refused because the
+    /// field had not gone yet (KB-DOWN-AFTER-RENAME-SWITCH). A field outside
+    /// that host (the add bar, a dropdown's) is left alone.
+    func releaseEditor(in tab: TasksTab) {
+        guard let host = hosts[tab]?.host, let window = host.window,
+              let editor = window.firstResponder as? NSTextView, editor.isEditable else { return }
+        let holder = (editor.delegate as? NSView) ?? editor
+        guard holder.window === window, holder === host || holder.isDescendant(of: host) else { return }
+        window.makeFirstResponder(nil)
     }
 
     /// Whether a press reaches `tab`'s list: the view the window gives the

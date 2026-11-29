@@ -54,52 +54,9 @@ final class TasksRound13Tests: XCTestCase {
         hosted.model.beginEditingTitle(row)
         hosted.spin(0.4)
         XCTAssertEqual(hosted.model.editingTitleID, row, "the rename is open")
-        traceSwitch(hosted, to: .backlog, "rename")
+        hosted.go(to: .backlog)
         XCTAssertNil(hosted.model.editingTitleID, "the switch saved the rename")
         try assertDownReachesTheFirstLaterRow(hosted, "a switch that saved a rename")
-    }
-
-    /// Diagnostic (PR 92 round 2, scratch only): the same plain switch the
-    /// switch table runs, traced as the rename's is.
-    func testTraceAPlainSwitchsResponders() throws {
-        try requireKeyWindowTests()
-        let hosted = try Hosted(height: 520)
-        defer { hosted.close() }
-        hosted.spin(1.5)
-        hosted.press("\u{F701}", keyCode: 125)
-        XCTAssertEqual(hosted.model.keyboardFocus?.page, TasksTab.now.rawValue, "harness: ↓ on Now reaches a Now row")
-        traceSwitch(hosted, to: .backlog, "plain")
-        hosted.press("\u{F701}", keyCode: 125)
-        print("KB_TRACE plain after-down page=\(hosted.model.keyboardFocus.map { "\($0.page)" } ?? "nil")")
-    }
-
-    /// `go(to:)`, with its 1.2 s settle taken in 0.05 s spins, printing each
-    /// change of the window's first responder (`KB_TRACE`).
-    func traceSwitch(_ hosted: Hosted, to tab: TasksTab, _ name: String) {
-        func describe(_ responder: NSResponder?) -> String {
-            guard let responder else { return "nil" }
-            if let host = responder as? KeptContentHostingView { return "KeptContentHostingView(interactive=\(host.isInteractive))" }
-            if let text = responder as? NSTextView {
-                let field = (text.delegate as? NSView)?.accessibilityIdentifier() ?? "-"
-                let host = KeptContentHostingView.enclosing(text)
-                return "\(type(of: text))(id=\(text.accessibilityIdentifier()) field=\(field) inHost=\(host.map { "\($0.isInteractive)" } ?? "none") inWindow=\(text.window != nil))"
-            }
-            if let view = responder as? NSView, let host = KeptContentHostingView.enclosing(view) {
-                return "\(type(of: view))(inHost interactive=\(host.isInteractive))"
-            }
-            return String(describing: type(of: responder))
-        }
-        var last = describe(hosted.window.firstResponder)
-        print("KB_TRACE \(name) t=0.00 before=\(last) event=\(NSApp.currentEvent.map { "\($0.type.rawValue)" } ?? "nil")")
-        withAnimation(AtticMotionPreset.slide.animation(reduceMotion: false)) { hosted.model.select(tab: tab) }
-        let now = describe(hosted.window.firstResponder)
-        if now != last { print("KB_TRACE \(name) t=sync \(now)"); last = now }
-        for step in 1...24 {
-            hosted.spin(0.05)
-            let now = describe(hosted.window.firstResponder)
-            if now != last { print("KB_TRACE \(name) t=\(String(format: "%.2f", Double(step) * 0.05)) \(now)"); last = now }
-        }
-        print("KB_TRACE \(name) end=\(last) key=\(hosted.window.isKeyWindow)")
     }
 
     /// After a switch to Later: no row has the cursor and the keyboard is in
