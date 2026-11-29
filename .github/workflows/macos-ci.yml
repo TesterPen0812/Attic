@@ -721,14 +721,14 @@ jobs:
               -maximum-test-execution-time-allowance 360 \
               CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO "$@" || status=1
           }
-          for i in 1 2 3 4 5; do
-            echo "SCRATCH_REPEAT focused $i"
-            run -only-testing:AtticTests/TasksRound13Tests/testDownAfterASwitchThatSavedARenameIsPinned \
-                -only-testing:AtticTests/TasksRound13Tests/testNoRowHasTheCursorAfterATabSwitchAsOnTheTrunk
+          for i in 1 2 3; do
+            echo "SCRATCH_REPEAT app-focused $i"
+            run -only-testing:AtticTests/TasksRound13Tests/testScratchRenameSwitchInTheAppPanel \
+                -only-testing:AtticTests/TasksRound13Tests/testScratchAFieldInAHostOutOfUseAsksForTheKeyboard
           done
-          for i in 1 2; do
-            echo "SCRATCH_REPEAT classes $i"
-            run -only-testing:AtticTests/TasksRound13Tests -only-testing:AtticTests/TasksBreadthGuardTests
+          for i in 1 2 3; do
+            echo "SCRATCH_REPEAT app-class $i"
+            run -only-testing:AtticTests/TasksRound13Tests
           done
           exit $status
 

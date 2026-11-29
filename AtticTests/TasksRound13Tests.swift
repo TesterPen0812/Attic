@@ -61,6 +61,65 @@ final class TasksRound13Tests: XCTestCase {
         XCTAssertNil(hosted.model.keyboardFocus?.page, "KB-DOWN-AFTER-RENAME-SWITCH: today ↓ reaches no row (pinned; the fix makes it a Later row)")
     }
 
+    // SCRATCH KB_APP (never merge): the rename switch in the app's own panel, one-line trace.
+    func testScratchRenameSwitchInTheAppPanel() throws {
+        try requireKeyWindowTests()
+        for name in ["app-rename-1", "app-rename-2", "app-rename-3"] {
+            let hosted = try Hosted(height: 520, atticPanel: true)
+            defer { hosted.close() }
+            hosted.spin(1.5)
+            hosted.press("\u{F701}", keyCode: 125)
+            let row = try XCTUnwrap(hosted.model.keyboardFocus?.id, "↓ on Now reaches a Now row")
+            hosted.model.beginEditingTitle(row)
+            hosted.spin(0.4)
+            XCTAssertEqual(hosted.model.editingTitleID, row, "the rename is open")
+            Hosted.kbStacks = false
+            hosted.kbBegin(name)
+            hosted.go(to: .backlog)
+            Hosted.kbLog("after-go editing=\(hosted.model.editingTitleID != nil) tab=\(hosted.model.tab)")
+            hosted.press("\u{F701}", keyCode: 125)
+            let first = hosted.model.rows(for: .backlog).first?.id
+            Hosted.kbLog("landing=\(hosted.model.keyboardFocus.map { "page=\($0.page) firstLaterRow=\($0.id == first)" } ?? "nil")")
+            hosted.kbEnd()
+            Hosted.kbStacks = true
+        }
+    }
+
+    // SCRATCH KB_SITE (never merge): the field of a kept host out of use, with its binding wanting the keyboard.
+    func testScratchAFieldInAHostOutOfUseAsksForTheKeyboard() throws {
+        for app in [false, true] {
+            final class Box { var focused = true }
+            let box = Box()
+            let actions = AtticTokenFieldActions(
+                submit: { _ in }, dismissChip: { _ in }, multilinePaste: { _ in false }, escape: { false },
+                edited: { _, _ in }, caretMoved: { _ in }, undoDraft: { nil }, redoDraft: { nil }, selectionMoved: { _ in }
+            )
+            let field = AtticTokenField(text: .constant("kept"), chips: [],
+                                        isFocused: Binding(get: { box.focused }, set: { box.focused = $0 }),
+                                        accessibilityLabel: "Title", actions: actions)
+            let host = KeptContentHostingView(rootView: AnyView(field.frame(width: 200, height: 20).atticDesign(.default)))
+            host.frame = CGRect(x: 0, y: 0, width: 240, height: 40)
+            let frame = CGRect(x: -4_000, y: -4_000, width: 240, height: 40)
+            let window: NSWindow = app
+                ? AtticPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+                : NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView?.addSubview(host)
+            window.orderFront(nil)
+            host.isInteractive = false
+            for _ in 0..<6 {
+                let drained = expectation(description: "drained")
+                DispatchQueue.main.async { drained.fulfill() }
+                wait(for: [drained], timeout: 5)
+                host.layoutSubtreeIfNeeded()
+            }
+            let responder = window.firstResponder
+            let inHost = (responder as? NSView).map { $0.isDescendant(of: host) } ?? false
+            print("KB_SITE appPanel=\(app) responder=\(responder.map { String(describing: type(of: $0)) } ?? "nil") inHostOutOfUse=\(inHost) binding=\(box.focused)")
+            window.close()
+        }
+    }
+
     /// host-boundary.md §5.1 row: a responder in the panel outside the tabs
     /// (as an open dropdown's host) keeps the keyboard across a switch. The
     /// trunk runs the same test as the reference.
