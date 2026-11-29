@@ -39,9 +39,14 @@ final class TasksRound13Tests: XCTestCase {
 
     /// host-boundary.md §5.1 row, as the user's sequence: a rename on Now,
     /// a switch to Later (which saves it), then ↓. Wanted: a Later row takes
-    /// the keyboard. Today no row does, on step 1 as on the trunk
-    /// (`4b55a9e8`, the same test): pinned, KB-DOWN-AFTER-RENAME-SWITCH. Its
-    /// fix flips this assertion.
+    /// the keyboard. Today the landing is a race, on the trunk as on this
+    /// branch (the saved rename's title field hands the first responder
+    /// straight to the window; class repeats on the trunk 5 no row / 4
+    /// Later's first row, run 46262229702). Pinned by the lead's ruling
+    /// (LOG 29 Nov 13:59): the ↓ lands on no row, or on Later's first row
+    /// checked by id (read from the model); any other id fails, a Now row's
+    /// above all. Board row KB-DOWN-AFTER-RENAME-SWITCH holds the cause; its
+    /// design PR tightens this pin back to the one landing.
     func testDownAfterASwitchThatSavedARenameIsPinned() throws {
         try requireKeyWindowTests()
         let hosted = try Hosted(height: 520)
@@ -55,7 +60,10 @@ final class TasksRound13Tests: XCTestCase {
         hosted.go(to: .backlog)
         XCTAssertNil(hosted.model.editingTitleID, "the switch saved the rename")
         hosted.press("\u{F701}", keyCode: 125)
-        XCTAssertNil(hosted.model.keyboardFocus?.page, "KB-DOWN-AFTER-RENAME-SWITCH: today ↓ reaches no row (pinned; the fix makes it a Later row)")
+        let landing = hosted.model.keyboardFocus
+        let laterFirst = hosted.model.rows(for: .backlog).first?.id
+        XCTAssertTrue(landing == nil || (landing?.page == TasksTab.backlog.rawValue && laterFirst != nil && landing?.id == laterFirst),
+                      "KB-DOWN-AFTER-RENAME-SWITCH (the rename-save first-responder race): ↓ reaches no row or Later's first row \(String(describing: laterFirst)), never another id; got \(String(describing: landing))")
     }
 
     /// host-boundary.md §5.1 row: a responder in the panel outside the tabs
@@ -916,7 +924,13 @@ extension TasksRound13Tests {
     /// trunk (Air tk-trunk.log 24 Nov 22:0x, `TK_SWITCH … after-switch`):
     /// no row has the cursor after any of them; the ↓ that follows reaches
     /// a row after the plain switch and the switch back, and none after
-    /// the other two (the two §5.1 pins).
+    /// the other two (the two §5.1 pins). The rename case's ↓ is a race on
+    /// the trunk as on this branch (class repeats on the trunk 5 no row / 4
+    /// Later's first row, run 46262229702), so by the lead's ruling (LOG 29
+    /// Nov 13:59) it lands on no row or on Later's first row checked by id;
+    /// any other id fails, a Now row's above all. Board row
+    /// KB-DOWN-AFTER-RENAME-SWITCH; its design PR tightens it back. The
+    /// other three cases are unchanged.
     func testNoRowHasTheCursorAfterATabSwitchAsOnTheTrunk() throws {
         try requireKeyWindowTests()
         func start() throws -> Hosted {
@@ -926,15 +940,22 @@ extension TasksRound13Tests {
             XCTAssertEqual(hosted.model.keyboardFocus?.page, TasksTab.now.rawValue, "harness: ↓ on Now reaches a Now row")
             return hosted
         }
-        func check(_ name: String, _ hosted: Hosted, tab: TasksTab, downReachesARow: Bool) {
+        func check(_ name: String, _ hosted: Hosted, tab: TasksTab, downReachesARow: Bool, renameRace: Bool = false) {
             XCTAssertEqual(hosted.model.tab, tab, "harness: \(name): the switch landed")
             XCTAssertNil(hosted.model.keyboardFocus, "\(name): no row has the cursor after the switch")
             let holding = TasksRowFocusLink.current?.tabsHoldingFocus(besides: tab) ?? []
             print("LIST_FOCUS switch \(name) holding_besides=\(holding.map(\.rawValue)) holds=\(TasksRowFocusLink.current?.holds(tab) ?? false)")
             XCTAssertEqual(holding, [], "\(name): no list target of a tab that is not shown holds the keyboard")
             hosted.press("\u{F701}", keyCode: 125)
-            XCTAssertEqual(hosted.model.keyboardFocus?.page, downReachesARow ? tab.rawValue : nil,
-                           "\(name): the ↓ after the switch")
+            if renameRace {
+                let landing = hosted.model.keyboardFocus
+                let first = hosted.model.rows(for: tab).first?.id
+                XCTAssertTrue(landing == nil || (landing?.page == tab.rawValue && first != nil && landing?.id == first),
+                              "\(name): KB-DOWN-AFTER-RENAME-SWITCH (the rename-save first-responder race): the ↓ after the switch reaches no row or \(tab)'s first row \(String(describing: first)), never another id; got \(String(describing: landing))")
+            } else {
+                XCTAssertEqual(hosted.model.keyboardFocus?.page, downReachesARow ? tab.rawValue : nil,
+                               "\(name): the ↓ after the switch")
+            }
         }
         do {
             let hosted = try start()
@@ -945,7 +966,7 @@ extension TasksRound13Tests {
             XCTAssertEqual(hosted.model.editingTitleID, row, "harness: the rename is open")
             hosted.go(to: .backlog)
             XCTAssertNil(hosted.model.editingTitleID, "harness: the switch saved the rename")
-            check("a switch that saved a rename", hosted, tab: .backlog, downReachesARow: false)
+            check("a switch that saved a rename", hosted, tab: .backlog, downReachesARow: false, renameRace: true)
         }
         do {
             let hosted = try start()

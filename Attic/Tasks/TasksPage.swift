@@ -1732,7 +1732,7 @@ struct TasksPage: View {
         #if DEBUG
         TasksPageRenderProbe.readHeld(model, list: true)
         #endif
-        let (rows, sections, entries, ids, groups, selectionRuns) = model.listSnapshot(for: tab)
+        let (rows, sections, _, ids, _, _) = model.listSnapshot(for: tab)
         let travel = design.reduceMotion ? AtticMotionScale.reducedChange : AtticMotionPreset.settle.animation(reduceMotion: false)
         let view = model.viewOptions(for: tab)
         let query = model.trimmedQuery(for: tab)
@@ -1744,133 +1744,33 @@ struct TasksPage: View {
         // grows while the tag chip row is open (owner, 2026-10-28: read
         // inside the closure, it stayed shut and the chips covered rows).
         let listTop = self.listTop, viewportTop = self.viewportTop
+        // Everything the list's body draws from, as values (Option A): its
+        // ids and headers, and what is the same for every row. A change
+        // that moves no row and no header (a tick, an edit, a selection
+        // move) leaves it equal, the body is not run, and the one row it
+        // changed redraws from its own state.
+        let showsViewLine = model.showsViewLine(on: tab)
+        let showsEmpty = sections.open.isEmpty && sections.groups.isEmpty
+        let listKey = TasksListBodyKey(
+            tab: tab, drawn: drawn, entries: model.listSkeleton(for: tab), statesDropped: model.rowStatesDropped(on: tab),
+            doneIDs: tab == .now && model.completedTodayExpanded ? sections.done.map(\.id) : [],
+            doneCount: tab == .now ? sections.done.count : 0,
+            completedTodayExpanded: model.completedTodayExpanded,
+            showsViewLine: showsViewLine, view: view, picks: model.tagPicks(on: tab),
+            filterHidden: showsViewLine ? model.filterHiddenCount(for: tab) : nil,
+            turn: turn, turningPlaces: turningPlaces, folded: model.folded(on: tab), nextEvent: model.nextEvent(on: tab),
+            reorderFade: reorderFade, hasQuery: !query.isEmpty, emptyQuery: showsEmpty ? query : "",
+            openIsEmpty: sections.open.isEmpty, groupsIsEmpty: sections.groups.isEmpty,
+            searchCount: !query.isEmpty && !sections.open.isEmpty
+                ? model.listSearchCount(for: tab).map { TasksListBodyKey.SearchCount(matches: $0.matches, total: $0.total) } : nil,
+            elsewhere: !query.isEmpty && (!sections.open.isEmpty || showsEmpty) ? model.searchMatchesElsewhere(from: tab) : [],
+            offersLater: tab == .now && showsEmpty ? model.offersLater : false,
+            cells: cellContext(tab: tab, drawn: drawn),
+            live: model.editingTitleID != nil || metaPopover?.tab == tab ? TasksListLiveRow() : nil)
         return ScrollViewReader { proxy in
             ScrollView(.vertical) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    // An active filter never hides silently (item 6): what
-                    // is shown, and Show All.
-                    if model.showsViewLine(on: tab) {
-                        // Every filter, the tags too, and how many are
-                        // hidden; Show All clears them and keeps the order
-                        // (Accepted 2026-11-13).
-                        let parts = TasksPanelDesign.viewLine(view: view, picks: model.tagPicks(on: tab),
-                                                              hidden: model.filterHiddenCount(for: tab))
-                        AtticViewLine(summary: parts.map(\.plain).joined(), parts: parts,
-                                      actionTitle: String(localized: "Show All")) {
-                            model.showAll(on: tab)
-                        }
-                        .accessibilityIdentifier("tasks-view-line")
-                    }
-                    // The date groups (the owner's panel design): a header
-                    // folds or unfolds its rows.
-                    ForEach(entries) { entry in
-                        let dateGroup = entry.group
-                        let turning = turn?.matches(tab, dateGroup.key) ?? false
-                        let folded = Self.shownFolded(turning ? turn : nil, folded: model.folded(on: tab).contains(dateGroup.key))
-                        if let row = entry.row {
-                            cell(row, tab: tab, run: selectionRuns[row.id] ?? .single, drawn: drawn)
-                                .id(row.id)
-                                .opacity(reorderFade.contains(row.id) ? 0.001 : 1)
-                                // A moved row pops back in with the feel (1, none, in Calm).
-                                .scaleEffect(reorderFade.contains(row.id) ? AtticMotionPreset.settle.hiddenScale(reduceMotion: design.reduceMotion) : 1)
-                                // A turning group's body closes or opens over
-                                // its rows (fix round 2).
-                                .modifier(Self.foldBody(turning ? turn : nil, place: turningPlaces[row.id]))
-                                // A row added drops into its place (round 9);
-                                // a row leaving fades and shrinks on the exit.
-                                .transition(AtticMotionScale.rowTransition(reduceMotion: design.reduceMotion))
-                        } else {
-                            // One view per entry (scale-work audit #1): the
-                            // header and the next event share one root, so the
-                            // lazy list can count its entries without running
-                            // each one's builder; with 0, 1 or 2 views here a
-                            // page pass ran the row builder of every entry
-                            // above the shown rows.
-                            VStack(alignment: .leading, spacing: 0) {
-                                if dateGroup.showsHeader {
-                                    // A row dragged into this day marks its header
-                                    // (Adaptive picks), read in the header's own body.
-                                    TasksDayDropHeader(drop: pointer.dayDrop, key: dateGroup.key) { targeted in
-                                        TasksGroupHeader(title: dateGroup.title, count: dateGroup.ids.count, folded: folded,
-                                                         overdue: dateGroup.isOverdue, isDropTarget: targeted) {
-                                            toggleGroup(dateGroup.key, on: tab, animation: design.reduceMotion ? AtticMotionScale.reducedChange : TasksDesignMetrics.curve(0.26))
-                                        }
-                                    }
-                                    .modifier(TasksLineHover(pointer: pointer, key: "group:" + dateGroup.key, tab: tab))
-                                    .onGeometryChange(for: CGRect.self) { $0.frame(in: Self.slotSpace(tab)) } action: { [pointer, tab, key = dateGroup.key] frame in
-                                        if tab == .now { pointer.setHeaderFrame(frame, for: key) }
-                                    }
-                                    .onDisappear { [pointer, tab, key = dateGroup.key] in
-                                        if tab == .now { pointer.setHeaderFrame(nil, for: key) }
-                                    }
-                                    .id("group:" + dateGroup.key)
-                                    .accessibilityIdentifier("tasks-group-\(dateGroup.key)")
-                                }
-                                // The next event at the top of Today (read-only; a
-                                // click opens that day on the Calendar page).
-                                if dateGroup.kind == .today, !folded, let event = model.nextEvent(on: tab) {
-                                    TasksNextEventRow(event: event, open: { model.openNextEvent() })
-                                        .modifier(TasksLineHover(pointer: pointer, key: "next-event", tab: tab))
-                                        .id("next-event")
-                                }
-                            }
-                            // A new day's heading comes in once the one it
-                            // replaces in that place has moved on (Accepted
-                            // 2026-11-04: one state at a time).
-                            .transition(PanelTakeTurns.transition(reduceMotion: design.reduceMotion,
-                                                                  after: AtticMotionPreset.settle.duration * 0.6))
-                        }
-                    }
-                    if !query.isEmpty, !sections.open.isEmpty, let count = model.listSearchCount(for: tab) {
-                        // Find's quiet count, and the other tabs' matches (T3).
-                        TasksFindCountLine(text: String(localized: "\(count.matches) of \(count.total) tasks on \(tab.title)"),
-                                           countID: "tasks-find-count",
-                                           elsewhere: model.searchMatchesElsewhere(from: tab),
-                                           follow: { followSearch(from: tab, to: $0) })
-                            .frame(height: AtticLayout.rowPitch)
-                            .padding(.leading, TasksDesignMetrics.textX)
-                    } else if sections.open.isEmpty, sections.groups.isEmpty {
-                        // The owner's panel design's empty states.
-                        let empty = TasksPanelDesign.empty(tab: tab, query: query, view: view, picks: model.tagPicks(on: tab))
-                        TasksEmptyState(empty: empty, clear: { clearFilters(on: tab) },
-                                        action: tab == .now && model.offersLater && !empty.canClear
-                                            ? (String(localized: "Choose from Backlog"), { model.select(tab: .backlog) }) : nil,
-                                        // T3: no results here, the other tabs' matches as links.
-                                        elsewhere: query.isEmpty ? [] : model.searchMatchesElsewhere(from: tab),
-                                        follow: { followSearch(from: tab, to: $0) })
-                    }
-                    // Done tasks recede into one quiet line; a click shows
-                    // them under it (and hides them again).
-                    if tab == .now, !sections.done.isEmpty {
-                        AtticCompletedLine(title: String(localized: "Completed today"), count: sections.done.count,
-                                           isExpanded: model.completedTodayExpanded) {
-                            withAnimation(travel) {
-                                model.toggleCompletedToday()
-                            }
-                        }
-                        .accessibilityIdentifier("tasks-completed-today")
-                        .modifier(TasksLineHover(pointer: pointer, key: "completed-today", tab: tab))
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: Self.slotSpace(tab)) } action: { [pointer, tab] frame in
-                            pointer.setCompletedTodayFrame(frame, for: tab)
-                        }
-                        .onDisappear { [pointer, tab] in pointer.setCompletedTodayFrame(nil, for: tab) }
-                        // Under an empty message it is the next row (one
-                        // row apart); after tasks, 12 below the last one.
-                        .padding(.top, sections.open.isEmpty
-                            ? (AtticLayout.rowPitch - AtticCompletedLineMetrics.height) / 2
-                            : AtticCompletedLineMetrics.top)
-                        .padding(.bottom, model.completedTodayExpanded ? AtticSpacing.s4 : 0)
-                        if model.completedTodayExpanded {
-                            ForEach(sections.done) { row in
-                                cell(row, tab: tab, run: selectionRuns[row.id] ?? .single, drawn: drawn)
-                                    .id(row.id)
-                                    .transition(.asymmetric(
-                                        insertion: .identity,
-                                        removal: AtticMotionScale.deleteExit(reduceMotion: design.reduceMotion)))
-                            }
-                        }
-                    }
-                }
+                TasksListBody(key: listKey) { key in listRows(key) }
+                .equatable()
                 .backgroundPreferenceValue(AtticSelectedRunBounds.self) { anchors in
                     AtticJoinedSelectedRuns(anchors: anchors)
                 }
@@ -1955,6 +1855,164 @@ struct TasksPage: View {
         }
     }
 
+    /// The page-wide values a row's cell is built from (`TasksCellKey`'s
+    /// part that is the same for every row).
+    private func cellContext(tab: TasksTab, drawn: Bool) -> TasksListCellContext {
+        TasksListCellContext(isActive: model.tab == tab && model.isPageShown, opensTaskNotes: opensTaskNotes,
+                             cornerSize: layout.cornerSize, contentInsets: layout.contentInsets,
+                             chromeInsets: layout.chromeInsets, reduceMotion: design.reduceMotion,
+                             hapticsEnabled: design.hapticsEnabled, palette: tagColouring.palette,
+                             references: [ObjectIdentifier(model), ObjectIdentifier(store), ObjectIdentifier(dragSession),
+                                          ObjectIdentifier(pointer)])
+    }
+
+    /// The list's body (Option A): run only when its key changes, and it
+    /// draws from the key alone, never from a value the page read on a pass
+    /// that did not change the key. Its rows look their rows up by id.
+    private func listRows(_ key: TasksListBodyKey) -> some View {
+        let tab = key.tab, drawn = key.drawn
+        let reduceMotion = key.cells.reduceMotion
+        let travel = reduceMotion ? AtticMotionScale.reducedChange : AtticMotionPreset.settle.animation(reduceMotion: false)
+        #if DEBUG
+        TasksPageRenderProbe.listBodyRuns += 1
+        #endif
+        return LazyVStack(alignment: .leading, spacing: 0) {
+            // An active filter never hides silently (item 6): what
+            // is shown, and Show All.
+            if key.showsViewLine {
+                // Every filter, the tags too, and how many are
+                // hidden; Show All clears them and keeps the order
+                // (Accepted 2026-11-13).
+                let parts = TasksPanelDesign.viewLine(view: key.view, picks: key.picks, hidden: key.filterHidden)
+                AtticViewLine(summary: parts.map(\.plain).joined(), parts: parts,
+                              actionTitle: String(localized: "Show All")) {
+                    model.showAll(on: tab)
+                }
+                .accessibilityIdentifier("tasks-view-line")
+            }
+            // The date groups (the owner's panel design): a header
+            // folds or unfolds its rows.
+            ForEach(key.entries) { entry in
+                let turning = key.turn?.matches(tab, entry.groupKey) ?? false
+                let folded = Self.shownFolded(turning ? key.turn : nil, folded: key.folded.contains(entry.groupKey))
+                if let id = entry.rowID {
+                    listCell(id, tab: tab, drawn: drawn)
+                        .id(id)
+                        .opacity(key.reorderFade.contains(id) ? 0.001 : 1)
+                        // A moved row pops back in with the feel (1, none, in Calm).
+                        .scaleEffect(key.reorderFade.contains(id) ? AtticMotionPreset.settle.hiddenScale(reduceMotion: reduceMotion) : 1)
+                        // A turning group's body closes or opens over
+                        // its rows (fix round 2).
+                        .modifier(Self.foldBody(turning ? key.turn : nil, place: key.turningPlaces[id]))
+                        // A row added drops into its place (round 9);
+                        // a row leaving fades and shrinks on the exit.
+                        .transition(AtticMotionScale.rowTransition(reduceMotion: reduceMotion))
+                } else {
+                    let header = entry.header ?? TasksListSkeletonEntry.Header(kind: .noDate, title: "", isOverdue: false, count: 0)
+                    // One view per entry (scale-work audit #1): the
+                    // header and the next event share one root, so the
+                    // lazy list can count its entries without running
+                    // each one's builder; with 0, 1 or 2 views here a
+                    // page pass ran the row builder of every entry
+                    // above the shown rows.
+                    VStack(alignment: .leading, spacing: 0) {
+                        if header.showsHeader {
+                            // A row dragged into this day marks its header
+                            // (Adaptive picks), read in the header's own body.
+                            TasksDayDropHeader(drop: pointer.dayDrop, key: entry.groupKey) { targeted in
+                                TasksGroupHeader(title: header.title, count: header.count, folded: folded,
+                                                 overdue: header.isOverdue, isDropTarget: targeted) {
+                                    toggleGroup(entry.groupKey, on: tab, animation: reduceMotion ? AtticMotionScale.reducedChange : TasksDesignMetrics.curve(0.26))
+                                }
+                            }
+                            .modifier(TasksLineHover(pointer: pointer, key: "group:" + entry.groupKey, tab: tab))
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: Self.slotSpace(tab)) } action: { [pointer, tab, key = entry.groupKey] frame in
+                                if tab == .now { pointer.setHeaderFrame(frame, for: key) }
+                            }
+                            .onDisappear { [pointer, tab, key = entry.groupKey] in
+                                if tab == .now { pointer.setHeaderFrame(nil, for: key) }
+                            }
+                            .id("group:" + entry.groupKey)
+                            .accessibilityIdentifier("tasks-group-\(entry.groupKey)")
+                        }
+                        // The next event at the top of Today (read-only; a
+                        // click opens that day on the Calendar page).
+                        if header.kind == .today, !folded, let event = key.nextEvent {
+                            TasksNextEventRow(event: event, open: { model.openNextEvent() })
+                                .modifier(TasksLineHover(pointer: pointer, key: "next-event", tab: tab))
+                                .id("next-event")
+                        }
+                    }
+                    // A new day's heading comes in once the one it
+                    // replaces in that place has moved on (Accepted
+                    // 2026-11-04: one state at a time).
+                    .transition(PanelTakeTurns.transition(reduceMotion: reduceMotion,
+                                                          after: AtticMotionPreset.settle.duration * 0.6))
+                }
+            }
+            if key.hasQuery, !key.openIsEmpty, let count = key.searchCount {
+                // Find's quiet count, and the other tabs' matches (T3).
+                TasksFindCountLine(text: String(localized: "\(count.matches) of \(count.total) tasks on \(tab.title)"),
+                                   countID: "tasks-find-count",
+                                   elsewhere: key.elsewhere,
+                                   follow: { followSearch(from: tab, to: $0) })
+                    .frame(height: AtticLayout.rowPitch)
+                    .padding(.leading, TasksDesignMetrics.textX)
+            } else if key.openIsEmpty, key.groupsIsEmpty {
+                // The owner's panel design's empty states.
+                let empty = TasksPanelDesign.empty(tab: tab, query: key.emptyQuery, view: key.view, picks: key.picks)
+                TasksEmptyState(empty: empty, clear: { clearFilters(on: tab) },
+                                action: tab == .now && key.offersLater && !empty.canClear
+                                    ? (String(localized: "Choose from Backlog"), { model.select(tab: .backlog) }) : nil,
+                                // T3: no results here, the other tabs' matches as links.
+                                elsewhere: key.hasQuery ? key.elsewhere : [],
+                                follow: { followSearch(from: tab, to: $0) })
+            }
+            // Done tasks recede into one quiet line; a click shows
+            // them under it (and hides them again).
+            if tab == .now, key.doneCount > 0 {
+                AtticCompletedLine(title: String(localized: "Completed today"), count: key.doneCount,
+                                   isExpanded: key.completedTodayExpanded) {
+                    withAnimation(travel) {
+                        model.toggleCompletedToday()
+                    }
+                }
+                .accessibilityIdentifier("tasks-completed-today")
+                .modifier(TasksLineHover(pointer: pointer, key: "completed-today", tab: tab))
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: Self.slotSpace(tab)) } action: { [pointer, tab] frame in
+                    pointer.setCompletedTodayFrame(frame, for: tab)
+                }
+                .onDisappear { [pointer, tab] in pointer.setCompletedTodayFrame(nil, for: tab) }
+                // Under an empty message it is the next row (one
+                // row apart); after tasks, 12 below the last one.
+                .padding(.top, key.openIsEmpty
+                    ? (AtticLayout.rowPitch - AtticCompletedLineMetrics.height) / 2
+                    : AtticCompletedLineMetrics.top)
+                .padding(.bottom, key.completedTodayExpanded ? AtticSpacing.s4 : 0)
+                if key.completedTodayExpanded {
+                    ForEach(key.doneIDs, id: \.self) { id in
+                        listCell(id, tab: tab, drawn: drawn)
+                            .id(id)
+                            .transition(.asymmetric(
+                                insertion: .identity,
+                                removal: AtticMotionScale.deleteExit(reduceMotion: reduceMotion)))
+                    }
+                }
+            }
+        }
+    }
+
+    /// A listed row's cell, its row looked up by id as the list holds it
+    /// now (one view, whether or not it is found).
+    @ViewBuilder
+    private func listCell(_ id: UUID, tab: TasksTab, drawn: Bool) -> some View {
+        if let listed = model.listRow(id, on: tab) {
+            cell(listed.row, tab: tab, run: listed.run, drawn: drawn)
+        } else {
+            Color.clear.frame(height: 0)
+        }
+    }
+
     // MARK: - Row
 
     /// `drawn` false: the page is kept built but not drawn; the row does no
@@ -1977,18 +2035,16 @@ struct TasksPage: View {
         // what is in the key; nothing they use is worked out when the
         // wrapper is built. The drag group is read when a drag starts.
         TasksReorderCell(
-            key: TasksCellKey(row: row, tab: tab, run: run, drawn: drawn, isActive: model.tab == tab && model.isPageShown,
-                              isSelected: model.selection.contains(id), isExpanded: model.expanded.contains(id) && row.status != .done,
-                              isEditing: editing, opensTaskNotes: opensTaskNotes, chromeInsets: layout.chromeInsets,
-                              reduceMotion: design.reduceMotion, hapticsEnabled: design.hapticsEnabled,
-                              palette: tagColouring.palette,
+            // The row's own fields (its row, run, selection, quick look,
+            // editor) are not in the key: the wrapper reads them from its
+            // state (Option A), so a pass that rebuilt the key for another
+            // reason does not run it again for a change it already drew.
+            key: TasksCellKey(id: id, tab: tab, drawn: drawn, context: cellContext(tab: tab, drawn: drawn),
                               isLive: editing || metaPopover?.id == id || (tab == .done && model.doneDetailID == id),
-                              references: [ObjectIdentifier(model), ObjectIdentifier(store), ObjectIdentifier(dragSession),
-                                           ObjectIdentifier(pointer), ObjectIdentifier(state)]),
+                              state: ObjectIdentifier(state), mark: state.drawMark),
             model: model, state: state,
             id: id, tab: tab, group: { dragGroup(of: id, in: tab) },
             drag: $drag, metaPopover: $metaPopover, fileDropRow: $fileDropRow, dragOutRow: $dragOutRow,
-            enabled: !editing,
             session: dragSession,
             pointer: pointer,
             allowsStart: { point in allowsDragStart(at: point, of: id, in: tab) },
@@ -3993,38 +4049,106 @@ final class TasksCellReports {
 /// or Done's details open always redraws (they show live state), as
 /// `TasksRowKey`.
 struct TasksCellKey: Equatable {
-    let row: TasksListRow
+    let id: UUID
     let tab: TasksTab
-    let run: AtticSelectionRun
     /// Drawn, or kept built and frozen: a frozen page's rows catch up when
     /// it is drawn again, by this changing.
     let drawn: Bool
+    /// What is the same for every row of the page.
+    let context: TasksListCellContext
+    /// An editor or a picker is open on the row, or Done's details: a pass
+    /// always runs it.
+    let isLive: Bool
+    /// The row's state (a row that left its list and came back has a new one).
+    let state: ObjectIdentifier
+    /// Whether the cell has drawn the state's latest value: a pass runs a
+    /// cell that has not (`TasksRowDrawMark`), and none that has.
+    let mark: TasksRowDrawMark
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        !lhs.isLive && !rhs.isLive && lhs.id == rhs.id && lhs.tab == rhs.tab && lhs.drawn == rhs.drawn
+            && lhs.context == rhs.context && lhs.state == rhs.state && lhs.mark.isCurrent && rhs.mark.isCurrent
+    }
+}
+
+/// What a row's cell is built from that is the same for every row of a
+/// page (Option A): a change here runs every drawn row, as it should.
+struct TasksListCellContext: Equatable {
     let isActive: Bool
-    let isSelected: Bool
-    let isExpanded: Bool
-    let isEditing: Bool
     let opensTaskNotes: Bool
+    let cornerSize: CGFloat
+    let contentInsets: EdgeInsets
     let chromeInsets: EdgeInsets
     /// The design settings the row's transitions and haptics read.
     let reduceMotion: Bool
     let hapticsEnabled: Bool
     /// The tag colours the row's menus show (the Tags submenu's swatches).
     let palette: AtticTagPalette
-    let isLive: Bool
     /// The model, the store, the drag session and the pointer.
     let references: [ObjectIdentifier]
+}
 
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        // `TasksListRow.==` leaves out parts of the row's model (the due
-        // date's tone, whether it shows): the model is compared whole.
-        !lhs.isLive && !rhs.isLive && lhs.row == rhs.row && lhs.row.model == rhs.row.model
-            && lhs.tab == rhs.tab && lhs.run == rhs.run
-            && lhs.drawn == rhs.drawn && lhs.isActive == rhs.isActive && lhs.isSelected == rhs.isSelected
-            && lhs.isExpanded == rhs.isExpanded && lhs.isEditing == rhs.isEditing
-            && lhs.opensTaskNotes == rhs.opensTaskNotes && lhs.chromeInsets == rhs.chromeInsets
-            && lhs.reduceMotion == rhs.reduceMotion && lhs.hapticsEnabled == rhs.hapticsEnabled
-            && lhs.palette == rhs.palette && lhs.references == rhs.references
+/// The Now and Later list's body (Option A, reminders-rea.md §6): run only
+/// when its key changes. The key holds the list's ids and headers and what
+/// is the same for every row, and no field of a task, so an edit, a tick or
+/// a selection move runs no row's builder; the row it changed redraws from
+/// its own state (`TasksRowState`).
+struct TasksListBody<Content: View>: View, Equatable {
+    let key: TasksListBodyKey
+    @ViewBuilder let content: (TasksListBodyKey) -> Content
+
+    var body: some View { content(key) }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.key == rhs.key }
+}
+
+/// What the list's body draws from, as values (`TasksListBody`).
+struct TasksListBodyKey: Equatable {
+    struct SearchCount: Equatable {
+        let matches: Int
+        let total: Int
     }
+
+    let tab: TasksTab
+    let drawn: Bool
+    let entries: [TasksListSkeletonEntry]
+    /// The tab's dropped row states, counted: a row that left and came back
+    /// between two frames has the same entry, but its cell must leave the
+    /// dropped state for the row's new one (`TasksPageModel.rowStateDrops`).
+    let statesDropped: UInt64
+    /// Now's rows finished today, while "Completed today" is open.
+    let doneIDs: [UUID]
+    let doneCount: Int
+    let completedTodayExpanded: Bool
+    let showsViewLine: Bool
+    let view: TasksViewOptions
+    let picks: TagPicks
+    let filterHidden: Int?
+    let turn: TasksFoldTurn?
+    let turningPlaces: [UUID: TasksFoldPlace]
+    let folded: Set<String>
+    let nextEvent: TasksNextEvent?
+    let reorderFade: Set<UUID>
+    /// Whether Find has a query, and the query itself only while the empty
+    /// state draws it: a keystroke that changes what no row shows changes
+    /// nothing here.
+    let hasQuery: Bool
+    let emptyQuery: String
+    let openIsEmpty: Bool
+    let groupsIsEmpty: Bool
+    let searchCount: SearchCount?
+    let elsewhere: [TasksElsewhereCount]
+    let offersLater: Bool
+    let cells: TasksListCellContext
+    /// A row has its title editor or a picker open: every page pass runs
+    /// the list, and so the live row's cell (`TasksCellKey.isLive`), as on
+    /// the trunk; what its editor and pickers read of the page stays current.
+    let live: TasksListLiveRow?
+}
+
+/// Never equal (`TasksListBodyKey.live`).
+struct TasksListLiveRow: Equatable {
+    static func == (lhs: Self, rhs: Self) -> Bool { false }
 }
 
 /// Where the page reaches each tab's list target: one `FocusState<Bool>`
@@ -4979,7 +5103,6 @@ struct TasksReorderCell<Row: View, Below: View>: View, Equatable {
     @Binding var fileDropRow: TasksRowID?
     /// The row whose card is out of the panel (O17-12): it stays hidden.
     @Binding var dragOutRow: TasksRowID?
-    let enabled: Bool
     /// The drag's live state: cancellation, pointer, control frames.
     let session: TasksDragSession
     /// Where the rows are in the page (each cell reports its own).
@@ -5023,6 +5146,8 @@ struct TasksReorderCell<Row: View, Below: View>: View, Equatable {
         // Observed only while drawn: a page kept built reads the untracked
         // mirror, and catches up when `key.drawn` turns true.
         let value = state.read(drawn: key.drawn)
+        // The cell has drawn its state's latest value (`TasksRowDrawMark`).
+        let _ = state.drawMark.markDrawn()
         #if DEBUG
         let _ = model.noteRowStateMount(reports, row: TasksRowID(tab: tab, id: id), state: state, drawn: key.drawn)
         let _ = model.noteRowStateRead(tab: tab, drawn: key.drawn)
@@ -5051,7 +5176,8 @@ struct TasksReorderCell<Row: View, Below: View>: View, Equatable {
                         session.setControlFrames(frames, for: TasksRowID(tab: tab, id: id), from: reports)
                     }
                 }
-                .simultaneousGesture(gesture, including: enabled ? .all : .subviews)
+                // Not while its title editor is open (read from its state).
+                .simultaneousGesture(gesture, including: value.isEditingTitle ? .subviews : .all)
             below(live)
         }
         // The list tells the row when the pointer is in it (`AtticRowHover`):
@@ -6560,6 +6686,8 @@ private struct TasksSubtaskDraftView<Content: View>: View {
 @MainActor enum TasksPageRenderProbe {
     static var lastTab: TasksTab?
     static var bodyRuns = 0
+    /// Runs of the Now and Later list's body (`TasksListBody`, Option A).
+    static var listBodyRuns = 0
     /// New environments below the page's key handler.
     static var environmentsBelowKeys = 0
     /// The same count below the tabs' key handlers.
