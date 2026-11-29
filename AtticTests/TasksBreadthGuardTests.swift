@@ -1816,7 +1816,6 @@ final class TasksBreadthGuardTests: XCTestCase {
             let pageBase = TasksPageRenderProbe.bodyRuns, listBase = TasksPageRenderProbe.listBodyRuns
             let current = model.rows(for: .now).map(\.id) + ids.filter { !model.rows(for: .now).map(\.id).contains($0) }
             let before = drawnRows(pointer, current)
-            let drewBefore = Set(TasksCellBodyCounts.cellStates.keys)
             action()
             settle(hosting)
             settle(hosting)
@@ -1832,23 +1831,13 @@ final class TasksBreadthGuardTests: XCTestCase {
             let wrappers = added(TasksCellBodyCounts.evaluations, wrapperBase)
             // The rows that came into view, left it, or left the list
             // while shown (a leaving row's frame stays through its exit).
-            var involved = explicit.union(after.symmetricDifference(before)).union(before.subtracting(listed))
-            // On the legs held to the trunk's count only: a row of a tab kept
-            // beside Now whose cell draws for the first time in the turn (the
-            // ticked task's first build on Done's page) is involved, and its
-            // first build is not the operation's cost. Seen at add_end in 2 of
-            // 6 runs on 5bb5fca5 with this counter; cause not named (28 Nov).
-            let firstOffNow = trunk == nil ? [] : Set(builders.keys).union(wrappers.keys).filter {
-                $0.tab != .now && !drewBefore.contains($0)
-            }
-            let firstOffNowBuilds = firstOffNow.reduce(0) { $0 + builders[$1, default: 0] }
-            involved.formUnion(firstOffNow.map(\.id))
-            let builderRuns = builders.values.reduce(0, +) - firstOffNowBuilds, wrapperRuns = wrappers.values.reduce(0, +)
+            let involved = explicit.union(after.symmetricDifference(before)).union(before.subtracting(listed))
+            let builderRuns = builders.values.reduce(0, +), wrapperRuns = wrappers.values.reduce(0, +)
             let otherBuilders = Set(builders.keys.map(\.id)).subtracting(involved).count
             let otherWrappers = Set(wrappers.keys.map(\.id)).subtracting(involved).count
             print("ROW_BODIES op=\(name) builder=\(builderRuns) wrappers=\(wrapperRuns) involved=\(involved.count) "
                   + "other_builders=\(otherBuilders) other_wrappers=\(otherWrappers) "
-                  + "page_runs=\(TasksPageRenderProbe.bodyRuns - pageBase) list_bodies=\(TasksPageRenderProbe.listBodyRuns - listBase) drawn=\(after.count) rows=\(listed.count) first_off_now=\(firstOffNow.count)/\(firstOffNowBuilds)")
+                  + "page_runs=\(TasksPageRenderProbe.bodyRuns - pageBase) list_bodies=\(TasksPageRenderProbe.listBodyRuns - listBase) drawn=\(after.count) rows=\(listed.count)")
                 let all = model.rows(for: .now).map(\.id)
             let builderBound = trunk ?? 0
             let bound = trunk.map { "not this PR's target; no worse than the trunk's \($0)" } ?? "at most 0"
@@ -1867,6 +1856,13 @@ final class TasksBreadthGuardTests: XCTestCase {
                        "tick: the ticked row draws done, held in its place")
         model.settlePendingCompletionAcknowledgements(through: tick)
         model.releaseHold(tick)
+        // The release ends with the ticked task's first build on Done's page,
+        // kept beside Now. It arrives a few frames later, on the clock, so
+        // the tick is over only once it has: left alone it landed in whichever
+        // later leg was being counted (edit, a search or an add; run
+        // 46255236846: search_same in 2 of 5 runs, search_hide in 1).
+        let tickedOnDone = TasksRowID(tab: .done, id: tick)
+        settle(hosting, until: { TasksCellBodyCounts.evaluations[tickedOnDone, default: 0] > 0 })
         settle(hosting)
         settle(hosting)
         // 2. Edit one task's title (one store write).
