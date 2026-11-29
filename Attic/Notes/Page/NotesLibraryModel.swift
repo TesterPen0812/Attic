@@ -397,8 +397,12 @@ final class NotesLibraryModel: ObservableObject {
         if taskStore != nil, taskMetadataKey != nil, owners.moved {
             taskMetadata = readTaskMetadata(store, noteRevision: revision)
         }
-        // The waiting proposals, while the rows are on screen (a hidden library reads nothing).
-        if controller?.showsLibraryRows == true, !store.records.isEmpty { readProposals(store, revision: revision) }
+        // The waiting proposals, kept current while the rows are on screen. The rows make the first
+        // read after the library appears themselves (`groups`), so a library whose rows were never
+        // built, and a hidden one, read nothing here.
+        if controller?.showsLibraryRows == true, proposalIDs != nil || failedProposalRevision != nil, !store.records.isEmpty {
+            readProposals(store, revision: revision)
+        }
     }
 
     /// One read of the waiting proposals per note revision, the same snapshot for every row. A
@@ -527,8 +531,8 @@ final class NotesLibraryModel: ObservableObject {
         }
         // One consistent proposal snapshot for every row in this render.
         // A later row must not turn a partially failed read into cacheable rows.
-        // The store's publish read it already while the rows are on screen; this is the first
-        // rows after the library appears.
+        // The first rows after the library appears read it here; from then on the store's publish
+        // has read it already (`noteRevisionMoved`).
         if !notes.isEmpty { readProposals(store, revision: store.revision) }
         let allNotes = notes
         let picks = tagPicks

@@ -691,9 +691,11 @@ final class NoteStore: ObservableObject {
         } catch {
             context.rollback(); lastErrorMessage = error.localizedDescription; return false
         }
+        var index = presentationByID
         notes.removeAll { $0.id == noteID }
+        index?[noteID] = nil
+        presentationByID = index
         records[noteID] = nil
-        indexPresentedNotes()
 #if os(macOS)
         attachmentsByNoteID[noteID] = nil
         attachmentNamesByNoteID[noteID] = nil
@@ -1474,11 +1476,6 @@ final class NoteStore: ObservableObject {
 
     // MARK: Records (kept equal to the presented rows at every publish)
 
-    /// The by-id index of the presented rows, built here so no later lookup builds it.
-    private func indexPresentedNotes() {
-        presentationByID = Dictionary(notes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    }
-
     /// One pass over the presented notes: every record and the by-id index. After a reload.
     private func rebuildRecords() {
         var fresh = [UUID: NoteRecord](minimumCapacity: notes.count)
@@ -1827,9 +1824,12 @@ final class NoteStore: ObservableObject {
     /// Presents a note row inserted and saved by the note-format store.
     func present(_ note: NoteItem) {
         guard !notes.contains(where: { $0.id == note.id }) else { return }
+        // The by-id index gains the row; it is not built again for one more note.
+        var index = presentationByID
         notes.append(note)
+        index?[note.id] = note
+        presentationByID = index
         records[note.id] = NoteRecord(note)
-        indexPresentedNotes()
         guard note.taskID != nil else { return }
         // A newly inserted plain-text note was not in the published array
         // when its save revision fired. Publish its new owner after present.
