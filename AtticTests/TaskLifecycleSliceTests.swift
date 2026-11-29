@@ -819,6 +819,32 @@ final class TaskLifecycleSliceTests: XCTestCase {
         XCTAssertEqual(notes.active?.noteID, ordinaryID)
     }
 
+    // AUDIT-N-38 (PR 94 review B2): Copy as Markdown on a task's note, with
+    // another note open on the Notes page, puts nothing on that other note.
+    func testAuditN38CopyAsMarkdownFromATaskNoteLeavesTheOpenNoteAlone() async throws {
+        let taskID = try seed(.boundary)
+        let presenter = try open(taskID)
+        let taskSession = try XCTUnwrap(presenter.session)
+        await notes.startAndWait()
+        let ordinaryID = UUID()
+        _ = try notes.store.createDocumentNote(id: ordinaryID,
+            document: NoteDocument(blocks: [.text("Other ordinary"), .text("Do not copy this text")])).get()
+        XCTAssertTrue(notes.open(noteID: ordinaryID))
+        let ordinary = try XCTUnwrap(notes.active)
+        XCTAssertEqual(ordinary.noteID, ordinaryID)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let toasts = PanelToastCenter()
+        notes.copyMarkdown(noteID: taskSession.noteID, to: board, confirmingIn: toasts)
+        XCTAssertEqual(toasts.current?.message, "Copied as Markdown", "the task page's panel says it")
+        let copied = try XCTUnwrap(board.string(forType: .string))
+        XCTAssertEqual(copied, notes.markdown(noteID: taskSession.noteID), "the task's note is what was copied")
+        XCTAssertFalse(copied.contains("Do not copy this text"))
+        XCTAssertNil(ordinary.noticeValue, "the Notes page's open note says nothing about the task's copy")
+        XCTAssertNil(taskSession.noticeValue, "the task's status slot stays as it was")
+        XCTAssertEqual(notes.active?.noteID, ordinaryID)
+    }
+
     func testBG16KeepAsNewFromTaskConflictCopiesItsDraftWithoutStealingTheOrdinaryNote() async throws {
         let taskID = try seed(.boundary)
         let presenter = try open(taskID), session = try XCTUnwrap(presenter.session)

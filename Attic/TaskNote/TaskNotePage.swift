@@ -700,7 +700,7 @@ struct TaskNotePage: View {
             })
             commands.append(AtticMenuCommand("Copy as Markdown", shortcut: KeyboardShortcut("c", modifiers: [.command, .option, .shift]),
                                              identifier: "task-note-menu-copy-markdown") {
-                controller.copyMarkdown(noteID: id)
+                controller.copyMarkdown(noteID: id, confirmingIn: toasts)
             })
             let engine = session.engine
             commands.append(AtticMenuCommand("Print…", shortcut: KeyboardShortcut("p", modifiers: .command),

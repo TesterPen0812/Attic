@@ -923,7 +923,7 @@ struct NotesEditorPage: View {
             }
                 .keyboardShortcut("d", modifiers: .command)
                 .disabled(!showsEditor || !(controller.active?.isPersisted ?? false))
-            Button("") { if let id = currentNoteID { controller.copyMarkdown(noteID: id) } }
+            Button("") { if let id = currentNoteID { controller.copyMarkdown(noteID: id, confirmingIn: toasts) } }
                 .keyboardShortcut("c", modifiers: [.command, .option, .shift])
                 .disabled(!showsEditor)
             Button("") {
@@ -1148,7 +1148,7 @@ struct NotesEditorPage: View {
         })
         commands.append(AtticMenuCommand("Copy as Markdown", shortcut: KeyboardShortcut("c", modifiers: [.command, .option, .shift]),
                                          startsSection: true, identifier: "notes-menu-copy-markdown") {
-            controller.copyMarkdown(noteID: id)
+            controller.copyMarkdown(noteID: id, confirmingIn: toasts)
         })
         commands.append(AtticMenuCommand("Print…", shortcut: KeyboardShortcut("p", modifiers: .command),
                                          identifier: "notes-menu-print") {
@@ -1209,7 +1209,7 @@ struct NotesEditorPage: View {
         Self.libraryRowCommands(id, noteStore: noteStore, controller: controller, taskStore: taskStore,
                                 picked: library.tagPicks, hue: tagColouring.hue(for:),
                                 filter: { [library] tag in library.toggleTag(tag) },
-                                open: { openFromLibrary($0) }, delete: { delete($0) })
+                                open: { openFromLibrary($0) }, delete: { delete($0) }, toasts: toasts)
     }
 
     /// The word both note menus use for deleting the whole item.
@@ -1238,7 +1238,7 @@ struct NotesEditorPage: View {
     static func libraryRowCommands(_ id: UUID, noteStore: NoteStore, controller: NotesPageController, taskStore: TaskStore?,
                                    picked: TagPicks, hue: @escaping (String) -> AtticTagHue?,
                                    filter: @escaping (String) -> Void, open: @escaping (UUID) -> Void,
-                                   delete: @escaping (UUID) -> Void) -> [AtticMenuCommand] {
+                                   delete: @escaping (UUID) -> Void, toasts: PanelToastCenter? = nil) -> [AtticMenuCommand] {
         let stored = noteStore.note(withID: id)
         let pinned = stored?.isPinned ?? false
         let conversion = oneItemCommands(noteID: id, noteStore: noteStore, controller: controller, taskStore: taskStore) {
@@ -1274,7 +1274,7 @@ struct NotesEditorPage: View {
             filterByTag,
             AtticMenuCommand("Copy as Markdown", shortcut: KeyboardShortcut("c", modifiers: [.command, .option, .shift]),
                              startsSection: true, identifier: NotesLibraryView.copyMarkdownIdentifier) {
-                controller.copyMarkdown(noteID: id)
+                controller.copyMarkdown(noteID: id, confirmingIn: toasts)
             },
             duplicate,
             remove

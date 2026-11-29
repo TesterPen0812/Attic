@@ -612,6 +612,178 @@ final class NoteEditorEngineTests: XCTestCase {
         XCTAssertEqual(loaded.blocks[1].marks.first { $0.kind == .highlight }?.colour, "future-amber")
     }
 
+    // AUDIT-N-22: a caret moved (→) to the end of a link, a highlight or
+    // inline code types plain text; inside the run the mark carries on.
+    func testAuditN22TypingAfterALinkHighlightOrCodeIsPlain() throws {
+        for kind in [NoteMark.Kind.link, .highlight, .code] {
+            var body = NoteBlock.text("go here now")
+            body.marks = [NoteMark(kind, offset: 3, length: 4, url: kind == .link ? "https://example.com" : nil)]
+            let (engine, view) = makeEngine(NoteDocument(blocks: [.text("T"), body]), window: true)
+            defer { engine.detachView() }
+            // "T\n" is 2: the run "here" is 5..<9.
+            view.setSelectedRange(NSRange(location: 8, length: 0))
+            view.moveRight(nil)
+            XCTAssertEqual(view.selectedRange(), NSRange(location: 9, length: 0))
+            type("X", view)
+            var block = engine.document().blocks[1]
+            XCTAssertEqual(block.text, "go hereX now")
+            XCTAssertEqual(block.marks.filter { $0.kind == kind }.map { NSRange(location: $0.offset, length: $0.length) },
+                           [NSRange(location: 3, length: 4)], "\(kind): text typed after the run is plain")
+            // Inside the run, the mark carries on.
+            view.setSelectedRange(NSRange(location: 7, length: 0))
+            type("Y", view)
+            block = engine.document().blocks[1]
+            XCTAssertEqual(block.text, "go heYreX now")
+            XCTAssertEqual(block.marks.filter { $0.kind == kind }.map { NSRange(location: $0.offset, length: $0.length) },
+                           [NSRange(location: 3, length: 5)], "\(kind): text typed inside the run joins it")
+        }
+    }
+
+    // AUDIT-N-22 (PR 94 review B1): the audit's moves were keys. A native
+    // →, ⌥→ or ⌘→ key event to the end of a link, a highlight or inline
+    // code, then a typed key, types plain text; a typed key inside the run
+    // still joins it.
+    func testAuditN22NativeArrowKeyToARunsEndTypesPlain() throws {
+        let right = "\u{F703}"
+        // (text, run, caret before the key, flags, caret after the key)
+        let moves: [(String, NSRange, Int, NSEvent.ModifierFlags, Int)] = [
+            ("go here now", NSRange(location: 3, length: 4), 8, [], 9),
+            ("go here now", NSRange(location: 3, length: 4), 5, .option, 9),
+            ("go here", NSRange(location: 3, length: 4), 4, .command, 9),
+        ]
+        for kind in [NoteMark.Kind.link, .highlight, .code] {
+            for (text, run, start, flags, end) in moves {
+                var body = NoteBlock.text(text)
+                body.marks = [NoteMark(kind, offset: run.location, length: run.length,
+                                       url: kind == .link ? "https://example.com" : nil)]
+                let (engine, view) = makeEngine(NoteDocument(blocks: [.text("T"), body]), window: true)
+                defer { engine.detachView() }
+                let window = try XCTUnwrap(view.window)
+                XCTAssertTrue(window.makeFirstResponder(view))
+                func key(_ characters: String, code: UInt16, flags: NSEvent.ModifierFlags = []) throws {
+                    view.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                        characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)))
+                }
+                let label = "\(kind) flags \(flags.rawValue)"
+                // "T\n" is 2: the run starts at 2 + run.location.
+                view.setSelectedRange(NSRange(location: start, length: 0))
+                try key(right, code: 124, flags: flags)
+                XCTAssertEqual(view.selectedRange(), NSRange(location: end, length: 0), label)
+                XCTAssertNil(view.typingAttributes[.noteMark(kind)], "\(label): the controls read plain typing")
+                XCTAssertNil(view.typingAttributes[.link], label)
+                XCTAssertNil(view.typingAttributes[.backgroundColor], label)
+                try key("x", code: 7)
+                var block = engine.document().blocks[1]
+                XCTAssertEqual(block.text, (text as NSString).replacingCharacters(in: NSRange(location: 7, length: 0), with: "x"), label)
+                XCTAssertEqual(block.marks.filter { $0.kind == kind }.map { NSRange(location: $0.offset, length: $0.length) },
+                               [run], "\(label): a key typed after the run is plain")
+                // A key typed inside the run, two native ← back, joins it.
+                try key("\u{F702}", code: 123)
+                try key("\u{F702}", code: 123)
+                XCTAssertEqual(view.selectedRange(), NSRange(location: end - 1, length: 0), label)
+                try key("y", code: 16)
+                block = engine.document().blocks[1]
+                XCTAssertEqual(block.marks.filter { $0.kind == kind }.map { NSRange(location: $0.offset, length: $0.length) },
+                               [NSRange(location: run.location, length: run.length + 1)], "\(label): a key typed inside the run joins it")
+            }
+        }
+    }
+
+    // AUDIT-N-02: Copy's plain text reads like the note: numbers count and
+    // a checklist item is "- [ ] text" (headings keep "##", as U18 pins). Search text
+    // and the saved body keep their own form.
+    func testAuditN02PlainTextCopyCountsNumbersAndReadsLikeTheNote() throws {
+        var heading = NoteBlock.text("Plan", style: "heading")
+        heading.level = 2
+        let blocks: [NoteBlock] = [.text("T"), heading, .text("first", style: "number"), .text("second", style: "number"),
+                                   .text("third", style: "number"), .checklist("buy milk"), .checklist("eggs", checked: true)]
+        let (engine, _) = makeEngine(NoteDocument(blocks: blocks))
+        defer { engine.detachView() }
+        let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+        XCTAssertTrue(engine.writeSelection(NSRange(location: 2, length: engine.textStorage.length - 2), to: board, types: [.string]))
+        XCTAssertEqual(board.string(forType: .string), "## Plan\n1. first\n2. second\n3. third\n- [ ] buy milk\n- [x] eggs")
+        // A copy from inside the list counts from 1, as its Markdown does
+        // (testB02InAppCutToReorderContinuesNumbering pins "1. b").
+        let second = (engine.textStorage.string as NSString).range(of: "second")
+        board.clearContents()
+        XCTAssertTrue(engine.writeSelection(NSRange(location: second.location, length: engine.textStorage.length - second.location),
+                                            to: board, types: [.string]))
+        XCTAssertEqual(board.string(forType: .string), "1. second\n2. third\n- [ ] buy milk\n- [x] eggs")
+        XCTAssertEqual(NoteTextExport.plainText(engine.document()),
+                       "T\n## Plan\n1. first\n1. second\n1. third\n[ ] buy milk\n[x] eggs", "search text is unchanged")
+    }
+
+    // pro-perf-notes-r1-fix2 Opus R-10 (check on trunk): text typed straight
+    // before an inline-code run keeps the chip's room exactly as the same
+    // text opened fresh, with no restyle in between.
+    func testInlineCodeRoomAfterTypingBeforeTheRunMatchesAFreshOpen() {
+        var typedBody = NoteBlock.text("ab code")
+        typedBody.marks = [NoteMark(.code, offset: 3, length: 4)]
+        let (engine, view) = makeEngine(NoteDocument(blocks: [.text("T"), typedBody]))
+        defer { engine.detachView() }
+        view.setSelectedRange(NSRange(location: 5, length: 0))
+        type("x", view)
+        var freshBody = NoteBlock.text("ab xcode")
+        freshBody.marks = [NoteMark(.code, offset: 4, length: 4)]
+        let (fresh, _) = makeEngine(NoteDocument(blocks: [.text("T"), freshBody]))
+        defer { fresh.detachView() }
+        XCTAssertEqual(engine.textStorage.string, fresh.textStorage.string)
+        for index in 2..<engine.textStorage.length {
+            XCTAssertEqual(engine.textStorage.attribute(.kern, at: index, effectiveRange: nil) as? CGFloat,
+                           fresh.textStorage.attribute(.kern, at: index, effectiveRange: nil) as? CGFloat, "kern at \(index)")
+        }
+    }
+
+    // AUDIT-N-22 guard: a highlight turned on at the caret keeps on while
+    // typing, past the first character.
+    func testAuditN22HighlightTurnedOnKeepsOnWhileTyping() throws {
+        let (engine, view) = makeEngine(NoteDocument(blocks: [.text("T"), .text("body")]), window: true)
+        defer { engine.detachView() }
+        view.setSelectedRange(NSRange(location: 6, length: 0))
+        XCTAssertTrue(engine.setHighlight(.yellow))
+        type("xyz", view)
+        let marks = engine.document().blocks[1].marks.filter { $0.kind == .highlight }
+        XCTAssertEqual(marks.map { NSRange(location: $0.offset, length: $0.length) }, [NSRange(location: 4, length: 3)])
+    }
+
+    // AUDIT-N-22 guard (PR 94 B1): a highlight turned on at the caret keeps
+    // on through native typed keys and through a composed (input method)
+    // character, which the key-move rule must never take for a move.
+    func testAuditN22HighlightTurnedOnKeepsOnThroughNativeKeysAndComposition() throws {
+        let (engine, view) = makeEngine(NoteDocument(blocks: [.text("T"), .text("body")]), window: true)
+        defer { engine.detachView() }
+        let window = try XCTUnwrap(view.window)
+        XCTAssertTrue(window.makeFirstResponder(view))
+        view.setSelectedRange(NSRange(location: 6, length: 0))
+        XCTAssertTrue(engine.setHighlight(.yellow))
+        for (characters, code) in [("x", UInt16(7)), ("y", UInt16(16))] {
+            view.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)))
+        }
+        let none = NSRange(location: NSNotFound, length: 0)
+        view.setMarkedText("k", selectedRange: NSRange(location: 1, length: 0), replacementRange: none)
+        view.insertText("k", replacementRange: none)
+        type("z", view)
+        XCTAssertEqual(engine.document().blocks[1].text, "bodyxykz")
+        var marks = engine.document().blocks[1].marks.filter { $0.kind == .highlight }
+        XCTAssertEqual(marks.map { NSRange(location: $0.offset, length: $0.length) }, [NSRange(location: 4, length: 4)])
+        // An input method commits text of another length ("ni" → "你").
+        view.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: none)
+        view.insertText("你", replacementRange: none)
+        type("a", view)
+        // A cancelled composition (empty marked text) moves the caret back.
+        view.setMarkedText("k", selectedRange: NSRange(location: 1, length: 0), replacementRange: none)
+        view.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: none)
+        view.unmarkText()
+        type("b", view)
+        XCTAssertEqual(engine.document().blocks[1].text, "bodyxykz你ab")
+        marks = engine.document().blocks[1].marks.filter { $0.kind == .highlight }
+        XCTAssertEqual(marks.map { NSRange(location: $0.offset, length: $0.length) }, [NSRange(location: 4, length: 7)],
+                       "the highlight turned on keeps on through composition")
+    }
+
     // Owner decision 2026-10-16: the palette owns a visible input client.
     // Selection notifications and native palette focus handoff do not cancel it.
     func testG05NativePaletteFocusHandoffKeepsTheRequestAndText() throws {
@@ -2016,6 +2188,25 @@ final class NoteEditorEngineTests: XCTestCase {
         XCTAssertEqual((engine.attributes(forParagraphAt: 8)[.font] as? NSFont)?.pointSize, engine.style.bodyFont.pointSize)
         // R14 visible pass: the callout draws its box and icon.
         XCTAssertEqual(engine.decoration(forParagraphAt: 8), .callout(icon: "💡", starts: true, ends: true, exitsAtEnd: false))
+    }
+
+    // AUDIT-N-16: typed ==text== highlights, as pasted and imported Markdown
+    // does; Backspace right after gives the typed text back; prose with
+    // "==" between spaced words stays as typed.
+    func testAuditN16TypedDoubleEqualsHighlights() {
+        let (engine, view) = makeEngine(NoteDocument(blocks: [.text("T"), .text("")]))
+        defer { engine.detachView() }
+        view.setSelectedRange(NSRange(location: 2, length: 0)); type("==marked==", view)
+        XCTAssertEqual(engine.document().blocks[1].text, "marked")
+        XCTAssertEqual(engine.document().blocks[1].marks.map(\.kind), [.highlight])
+        view.deleteBackward(nil)
+        XCTAssertEqual(engine.document().blocks[1].text, "==marked==")
+        XCTAssertTrue(engine.document().blocks[1].marks.isEmpty)
+        let (prose, proseView) = makeEngine(NoteDocument(blocks: [.text("T"), .text("")]))
+        defer { prose.detachView() }
+        proseView.setSelectedRange(NSRange(location: 2, length: 0)); type("if a == b == c", proseView)
+        XCTAssertEqual(prose.document().blocks[1].text, "if a == b == c")
+        XCTAssertTrue(prose.document().blocks[1].marks.isEmpty)
     }
 
     func testR14BackspaceImmediatelyAfterInlineRuleRestoresTypedText() {

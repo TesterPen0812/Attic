@@ -4570,12 +4570,21 @@ extension NotesPageController {
         return nil
     }
 
-    func copyMarkdown(noteID: UUID) {
+    /// Copy as Markdown. `toasts` is the panel the copy was made in (the
+    /// Notes editor, a library row, a task's note): its toast confirms it.
+    func copyMarkdown(noteID: UUID, to pasteboard: NSPasteboard = .general, confirmingIn toasts: PanelToastCenter?) {
         guard let text = markdown(noteID: noteID) else { return }
-        let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
+        guard pasteboard.setString(text, forType: .string) else { return }
+        // AUDIT-N-38: a short confirmation where the copy was made, which
+        // goes by itself. Never on a note's status slot (PR 94 B2, Q5), and
+        // never over another toast, whose button (Undo, a failure's OK or
+        // Retry) may still be wanted.
+        guard let toasts, toasts.current == nil || toasts.current?.message == Self.markdownCopiedMessage else { return }
+        toasts.show(Self.markdownCopiedMessage, actionTitle: String(localized: "OK"), answersUndoKey: false, action: {})
     }
+
+    static var markdownCopiedMessage: String { String(localized: "Copied as Markdown") }
 
     /// The note the library selects: the one on screen, else (from a new
     /// draft or after a delete) the last note visited.
