@@ -299,6 +299,41 @@ final class ContentScaleTaskRecordTests: XCTestCase {
         }
     }
 
+    /// PR 98's full run 46373702156 (UI: `testDoneRowsAreDeletedAndRenamedWithTheirKeys`, "the
+    /// title is saved") on the page model, with the UI test's seed: delete a Done row, undo it,
+    /// then rename another Done row. The rename is saved, in the records and on the Done page.
+    func testADoneRowRenamedAfterADeleteAndItsUndoIsSavedAndShown() throws {
+        let container = try PersistenceController.makeContainer(inMemory: true, cloudSyncEnabled: false)
+        try TasksPagePreview.seedDemo(in: container)
+        let store = TaskStore(container: container)
+        let model = TasksPageModel(library: AtticLibrary(tasks: store))
+        model.select(tab: .done)
+        model.loadDoneLogIfNeeded()
+        func logged(_ title: String) -> UUID? { model.doneLogTasks.first { $0.title == title }?.id }
+        let payRent = try XCTUnwrap(logged("Pay rent"), "harness: the seed's Done log")
+        let bank = try XCTUnwrap(logged("Call the bank"), "harness: the seed's Done log")
+        model.selectOnly(payRent)
+        XCTAssertTrue(model.delete([payRent]).isApplied, "⌫ deletes the Done row")
+        model.loadDoneLogIfNeeded()
+        XCTAssertNil(logged("Pay rent"), "the deleted row left the log")
+        XCTAssertTrue(model.undo().isApplied, "⌘Z")
+        model.loadDoneLogIfNeeded()
+        XCTAssertNotNil(logged("Pay rent"), "⌘Z put it back in the log")
+        XCTAssertEqual(try store.loggedRecordMismatches(), [], "the Done log's records after the undo")
+        XCTAssertNotNil(store.listedRecord(withID: bank), "the other Done task is still listed after the undo")
+
+        model.selectOnly(bank)
+        model.beginEditingTitle(bank)
+        XCTAssertEqual(model.editingTitleID, bank, "Return edits the Done title")
+        model.titleEdit = TaskAddBarText(text: "Call the bank again")
+        XCTAssertTrue(model.commitTitle(), "the rename saved (failure: \(String(describing: model.failedSave)))")
+        model.loadDoneLogIfNeeded()
+        XCTAssertEqual(store.doneLogTasks(withIDs: [bank]).tasks.first?.title, "Call the bank again", "the saved title")
+        XCTAssertEqual(store.listedRecord(withID: bank)?.title, "Call the bank again", "the record's title")
+        XCTAssertEqual(logged("Call the bank again"), bank, "the Done page shows the saved title")
+        XCTAssertEqual(store.listedRecord(withID: bank)?.status, .done, "and the task stays done")
+    }
+
     func testARecordCopyFollowsTheModelsRules() throws {
         let store = try makeStore()
         let id = try create(store, "Dated")
