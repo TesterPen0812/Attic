@@ -3464,7 +3464,9 @@ extension HiddenPagesCountersTests {
             XCTAssertGreaterThanOrEqual(read.rows, scale / 2, "harness: the calls built the lists' rows")
             XCTAssertGreaterThan(read.chips, 0, "harness: the tag bar has chips")
             XCTAssertGreaterThan(read.days, 0, "harness: Done has rows")
-            XCTAssertEqual(read.listed, 9, "harness: listed and Done log tasks were found by id")
+            XCTAssertEqual(read.listed, min(3, rig.seed.parents.count) + min(3, rig.seed.legacyOwners.count) + min(3, logged.count),
+                           "harness: listed and Done log tasks were found by id")
+            XCTAssertFalse(logged.isEmpty, "harness: the seed holds Done log tasks")
 
             let presented = presentedModels(rig)
             pokeTasks(presented)
