@@ -393,6 +393,8 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
         }
         detachment.hold(container, from: parent)
         if let place { place.addSubview(container) } else { container.removeFromSuperview() }
+        LadderCount.add(.conceal)
+        LadderCount.add(.mConcealed, 1)
         #if DEBUG
         KeptContentHostCounts.detaches += 1
         #endif
@@ -406,6 +408,8 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
         guard let parent = detachment.parent else { return }
         container.frame = parent.bounds
         parent.addSubview(container)
+        LadderCount.add(.restore)
+        LadderCount.add(.mConcealed, -1)
         #if DEBUG
         KeptContentHostCounts.reattaches += 1
         #endif
@@ -603,7 +607,7 @@ enum KeptPageParkForm: String {
 }
 
 extension KeptContentDetachment {
-    static var form: KeptPageParkForm = .detach
+    static var form: KeptPageParkForm = .none
 }
 
 /// A window's content view that offers hidden pages a parking place
@@ -645,6 +649,7 @@ final class KeptPageParkingView: NSView {
 @MainActor
 enum KeptPageParkingWindow {
     private static var window: NSWindow?
+    static var parkedCount: Int { window?.contentView?.subviews.count ?? 0 }
 
     static var place: NSView {
         if let view = window?.contentView { return view }

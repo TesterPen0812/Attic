@@ -73,13 +73,19 @@ enum Ladder {
     static let hiddenOut = cuts.contains("hout")
     static let noRowFocus = cuts.contains("rowfocus")
     static let noRowAX = cuts.contains("rowax")
-    static let known: Set<String> = ["blur", "bars", "panel", "hidden", "shell", "floor", "sibling", "hdis", "hout", "rowfocus", "rowax"]
+    /// page-detach round 2 (scratch): where a settled hidden page goes. No cut = R0 (it stays, the trunk);
+    /// `det` out of the window (dfbdf620), `ps` parked in its own window, `pw` parked in a window never ordered in.
+    static let parkForm: KeptPageParkForm = cuts.contains("det") ? .detach : cuts.contains("ps") ? .sameWindow
+        : cuts.contains("pw") ? .parkingWindow : .none
+    static let known: Set<String> = ["blur", "bars", "panel", "hidden", "shell", "floor", "sibling", "hdis", "hout", "rowfocus", "rowax",
+                                     "det", "ps", "pw"]
 
     @MainActor static func start() {
+        KeptContentDetachment.form = parkForm
         let unknown = cuts.subtracting(known).sorted()
         let line = "LADDER cuts=[\(cuts.sorted().joined(separator: ","))] blur=\(noBlur ? "off" : "on") bars=\(noBars ? "off" : "on")"
             + " panel=\(noPanelGlass ? "off" : "on") hidden=\(onlyShown ? "off" : "on") shell=\(noShell ? "off" : "on")"
-            + " floor=\(floor ? "on" : "off") count=\(LadderCount.on ? 1 : 0) unknown=[\(unknown.joined(separator: ","))]"
+            + " floor=\(floor ? "on" : "off") count=\(LadderCount.on ? 1 : 0) unknown=[\(unknown.joined(separator: ","))] park=\(KeptContentDetachment.form.rawValue)"
         FileHandle.standardError.write(Data((line + "\n").utf8))
         LadderProbe.observe()
     }
@@ -99,6 +105,8 @@ enum LadderCount {
         case rootUs1, rootUs2, rootUs3, rootN1, rootN2, rootN3
         case keptRanUs, keptRan, keptHeld, keptNestedUs, keptUC
         case setC, setK, setR, setO, xMoved
+        // page-detach round 2: page containers out of the root's tree now (a level), parks and returns.
+        case mConcealed, conceal, restore
     }
     nonisolated(unsafe) static var ordinal = 0
     nonisolated(unsafe) static var inRoot = 0
@@ -194,9 +202,14 @@ enum LadderProbe {
         }
         for w in NSApp.windows where w.isVisible {
             guard let root = w.contentView?.superview ?? w.contentView else { continue }
-            var views = 0, blurViews = 0, glassViews = 0
+            var views = 0, blurViews = 0, glassViews = 0, pageHosts = 0, pageHostsHidden = 0, pageHostsParked = 0
             func visit(_ v: NSView) {
                 views += 1
+                if let c = v as? KeptContentContainer, let h = c.host, case .page? = PanelPageKeyboard.membership(of: h) {
+                    pageHosts += 1
+                    if c.isHidden { pageHostsHidden += 1 }
+                    if c.superview is KeptPageParkingView { pageHostsParked += 1 }
+                }
                 let n = String(describing: type(of: v))
                 if n.contains("AtticVariableBlurView") { blurViews += 1 }
                 if n.contains("Glass") { glassViews += 1 }
@@ -213,7 +226,8 @@ enum LadderProbe {
             }
             if let l = root.layer { walkLayer(l) }
             let line = "LTREE \(label) win=\(type(of: w)) views=\(views) layers=\(layers) blurviews=\(blurViews) backdrops=\(backdrops)"
-                + " glassviews=\(glassViews) glasslayers=\(glassLayers) " + LadderCount.Key.allCases.filter { "\($0)".hasPrefix("m") }
+                + " glassviews=\(glassViews) glasslayers=\(glassLayers) pagehosts=\(pageHosts) pagehostshidden=\(pageHostsHidden)"
+                + " pagehostsparked=\(pageHostsParked) parkwin=\(KeptPageParkingWindow.parkedCount) " + LadderCount.Key.allCases.filter { "\($0)".hasPrefix("m") }
                 .map { "\($0)=\(LadderCount.c[$0.rawValue])" }.joined(separator: " ")
             FileHandle.standardError.write(Data((line + "\n").utf8))
         }
