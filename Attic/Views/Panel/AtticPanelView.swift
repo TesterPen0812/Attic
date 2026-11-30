@@ -272,7 +272,7 @@ struct AtticPanelView: View {
                                 // hidden, they must not fire. Tasks has none
                                 // outside its menus, and disabling it would
                                 // redraw the whole list on every switch.
-                                disablesWhenHidden: page == .canvas || page == .notes
+                                disablesWhenHidden: page == .canvas || page == .notes || Ladder.hiddenDisabled
                             ))
                     }
                 }

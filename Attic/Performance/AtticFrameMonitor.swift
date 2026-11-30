@@ -66,7 +66,14 @@ enum Ladder {
     /// page-boundary step 0 (scratch): after the warm visit, the shown Tasks tab host is moved out of its
     /// container to a plain AppKit sibling of the root host (`KeptContentHostingView.ladderMoveShownTabHost`).
     static let sibling = cuts.contains("sibling")
-    static let known: Set<String> = ["blur", "bars", "panel", "hidden", "shell", "floor", "sibling"]
+    /// page-boundary knockouts (scratch): A1 every hidden page slot disabled (`hdis`); A2 also every kept host's
+    /// hidden root disabled and accessibility-hidden inside its own graph (`hout`); B no focus registration on the
+    /// task row's controls (`rowfocus`); C the Tasks list's rows accessibility-hidden (`rowax`).
+    static let hiddenDisabled = cuts.contains("hdis")
+    static let hiddenOut = cuts.contains("hout")
+    static let noRowFocus = cuts.contains("rowfocus")
+    static let noRowAX = cuts.contains("rowax")
+    static let known: Set<String> = ["blur", "bars", "panel", "hidden", "shell", "floor", "sibling", "hdis", "hout", "rowfocus", "rowax"]
 
     @MainActor static func start() {
         let unknown = cuts.subtracting(known).sorted()
@@ -240,4 +247,20 @@ struct LadderFloorPage: View {
         Color(white: page == .tasks ? 0.45 : page == .notes ? 0.55 : 0.5, opacity: 0.25)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+}
+
+/// page-boundary knockouts (scratch): applies `apply` unless `cut` (a launch constant, so the branch never flips).
+extension View {
+    @ViewBuilder func ladderUnless<V: View>(_ cut: Bool, _ apply: (Self) -> V) -> some View {
+        if cut { self } else { apply(self) }
+    }
+    @ViewBuilder func ladderIf<V: View>(_ cut: Bool, _ apply: (Self) -> V) -> some View {
+        if cut { apply(self) } else { self }
+    }
+}
+
+/// page-boundary knockout A2 (scratch): a kept host's hidden root, out of its own graph's focus and accessibility.
+struct LadderHiddenHost: ViewModifier {
+    let hide: Bool
+    func body(content: Content) -> some View { content.disabled(hide).accessibilityHidden(hide) }
 }

@@ -977,10 +977,10 @@ struct AtticStatusButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(AtticUndimmedButtonStyle())
-        .focusable(isTabStop)
+        .ladderUnless(Ladder.noRowFocus) { $0.focusable(isTabStop) }
         .focusEffectDisabled()
         .atticHover { hovered = $0 }
-        .atticOwnFocusRing(.circle(diameter: AtticControlSize.statusCircle), isTabStop: isTabStop)
+        .ladderUnless(Ladder.noRowFocus) { $0.atticOwnFocusRing(.circle(diameter: AtticControlSize.statusCircle), isTabStop: isTabStop) }
         .disabled(isDisabled)
         .help(state == .done ? String(localized: "Mark as not done") : String(localized: "Complete"))
         .accessibilityLabel(String(localized: "Status"))
@@ -2485,7 +2485,7 @@ private struct AtticDetailsCountButton: View {
         }
         .buttonStyle(AtticUndimmedButtonStyle())
         .focusEffectDisabled()
-        .atticOwnFocusRing(.rounded(radius: radius, height: m.height))
+        .ladderUnless(Ladder.noRowFocus) { $0.atticOwnFocusRing(.rounded(radius: radius, height: m.height)) }
         .disabled(disabled)
         .atticHover { hovered = $0 }
         .padding(.horizontal, -m.horizontalPadding)
@@ -2737,7 +2737,7 @@ private struct AtticSubtaskCommands: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        if commands.isEmpty {
+        if commands.isEmpty || Ladder.noRowFocus {
             content
         } else {
             content
