@@ -352,7 +352,7 @@ final class PanelUIState: ObservableObject {
     /// prewarmed page content and page selection.
     var isPanelOnScreen: Bool { revealCount > hideCount }
 
-    func panelDidReveal() { revealCount &+= 1 }
+    func panelDidReveal() { revealCount &+= 1; LadderProbe.revealed() }
     func panelDidHide() {
         hideCount &+= 1
         agentChat.panelDidHide()
@@ -378,6 +378,7 @@ final class PanelUIState: ObservableObject {
         guard abs(panelSize.width - size.width) >= 0.25
                 || abs(panelSize.height - size.height) >= 0.25 else { return }
         panelSize = size
+        LadderCount.add(.sizeWrite)
         let room = PanelGeometry.cornerRoom(for: size)
         if room != panelCornerRoom {
             #if ATTIC_LOCAL_ONLY

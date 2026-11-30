@@ -1644,7 +1644,7 @@ final class PanelIslandWindows {
                 .environment(\.panelIslandStandIn, standInShown)))
         standIn.setAccessibilityElement(false)
         self.standIn = standIn
-        glassSizeFeed = uiState.panelSizeChanges.sink { [weak glassSize] in glassSize?.set($0) }
+        if !Ladder.noShell { glassSizeFeed = uiState.panelSizeChanges.sink { [weak glassSize] in glassSize?.set($0) } }
         island.onIdleTraceContext = { [weak self] in self?.onIdleTraceContext?() }
         island.onPointer = { [weak self] pointer in self?.handlePointer(pointer) }
         // SwiftUI may retain @FocusState after another window becomes key:

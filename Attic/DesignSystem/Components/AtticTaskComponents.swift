@@ -1759,6 +1759,7 @@ struct AtticTaskRow: View {
     #endif
 
     var body: some View {
+        let _ = LadderCount.add(.taskRow)
         #if DEBUG
         let _ = Self.evaluations[model.id, default: 0] += 1
         #endif

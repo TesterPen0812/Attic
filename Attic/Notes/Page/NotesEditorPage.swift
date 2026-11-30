@@ -205,6 +205,7 @@ struct NotesEditorPage: View {
     }
 
     var body: some View {
+        let _ = LadderCount.add(.pNotesEd)
         #if DEBUG
         let _ = Self.bodyEvaluations += 1
         let _ = Self.lastOwnNoticeClearance = Self.noticeClearance(for: layout)

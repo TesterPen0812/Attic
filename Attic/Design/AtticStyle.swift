@@ -196,7 +196,7 @@ private struct AtticGlassControlModifier<S: InsettableShape>: ViewModifier {
 
     private func nativeGlassControl(content: Content, glass: Glass) -> some View {
         content
-            .glassEffect(glass, in: shape)
+            .ladderGlass(glass, in: shape, off: Ladder.noBars)
             .overlay {
                 shape.stroke(
                     Color.primary.opacity(
@@ -235,7 +235,7 @@ private struct AtticGlassEffectContainerModifier: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if AtticGlassControlTreatment.resolve(reduceTransparency: reduceTransparency, controls: design.controls) == .nativeGlass {
+        if AtticGlassControlTreatment.resolve(reduceTransparency: reduceTransparency, controls: design.controls) == .nativeGlass, !Ladder.noBars {
             GlassEffectContainer(spacing: spacing) {
                 content
             }

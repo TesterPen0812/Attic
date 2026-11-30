@@ -100,6 +100,7 @@ struct NotesLibraryView: View {
     }
 
     var body: some View {
+        let _ = LadderCount.add(.pNotesLib)
         #if DEBUG
         let _ = Self.bodyEvaluations += 1
         #endif
@@ -740,6 +741,7 @@ private struct PreparedNotesLibraryRow: View, Equatable {
     let onShowActions: () -> Void
     let onOpen: () -> Void
     var body: some View {
+        let _ = LadderCount.add(.noteRow)
         #if DEBUG
         let _ = NotesLibraryView.rowBodyEvaluations += 1
         #endif
