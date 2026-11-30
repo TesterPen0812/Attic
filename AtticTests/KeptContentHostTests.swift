@@ -843,3 +843,122 @@ final class KeptContentHostTests: XCTestCase {
         XCTAssertEqual(GuardProbe.updatesOutsideGuard, 0, "every update inside the host ran inside the guard")
     }
 }
+
+// MARK: - Test L: a hidden page that leaves the root's tree is never told it left (page-detach round 2)
+
+/// The lead's round 2 ruling (page-detach-30nov-brief.md, "Round 2 ruling"):
+/// a page host that is out of use may leave the panel root's view tree, but
+/// SwiftUI must never be told the page went away. Its content's `.onAppear`,
+/// `.onDisappear` and `.task` run once when it is built and never again on a
+/// hide and a show, as when the page stayed in its slot on the trunk.
+@MainActor
+extension KeptContentHostTests {
+    final class LifeCounts {
+        var appear = 0, disappear = 0, task = 0
+        var all: [Int] { [appear, disappear, task] }
+    }
+
+    private struct LifeProbe: View {
+        let counts: LifeCounts
+        var body: some View {
+            Color.clear
+                .onAppear { counts.appear += 1 }
+                .onDisappear { counts.disappear += 1 }
+                .task { counts.task += 1 }
+        }
+    }
+
+    private final class LShown: ObservableObject {
+        @Published var page = true
+    }
+
+    /// The page host and a neighbour (the shown Tasks of the panel) in one
+    /// place; one is shown at a time.
+    private struct LPair: View {
+        @ObservedObject var shown: LShown
+        let counts: LifeCounts
+        let laysOutOnLeave: Bool
+        var body: some View {
+            ZStack {
+                KeptContentHost(drawn: shown.page, interactive: shown.page, claimsKeyboard: false,
+                                page: .notes, laysOutOnLeave: laysOutOnLeave) {
+                    LifeProbe(counts: counts)
+                }
+                KeptContentHost(drawn: !shown.page, interactive: !shown.page) { Color.clear }
+            }
+            .frame(width: 300, height: 200)
+        }
+    }
+
+    /// The panel's shape: an AppKit content view, the root host inside it.
+    final class LContentView: NSView {}
+
+    private func lHosts(_ view: NSView) -> [KeptContentHostingView] {
+        ((view as? KeptContentHostingView).map { [$0] } ?? []) + view.subviews.flatMap(lHosts)
+    }
+
+    /// Two main-actor turns: a task SwiftUI started before them has had
+    /// its turn.
+    private func lTwoTurns(_ name: String) {
+        let flag = LifeCounts()
+        Task { @MainActor in Task { @MainActor in flag.appear = 1 } }
+        waitForTestOperation(name) { flag.appear == 1 }
+    }
+
+    private func lifeCycle(laysOutOnLeave: Bool, file: StaticString = #filePath, line: UInt = #line) throws {
+        let label = "L laysOutOnLeave=\(laysOutOnLeave)"
+        let counts = LifeCounts()
+        let shown = LShown()
+        let window = NSWindow(contentRect: CGRect(x: -6_000, y: -6_000, width: 300, height: 200),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let content = LContentView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        let root = NSHostingView(rootView: LPair(shown: shown, counts: counts, laysOutOnLeave: laysOutOnLeave))
+        root.frame = content.bounds
+        root.autoresizingMask = [.width, .height]
+        content.addSubview(root)
+        window.contentView = content
+        window.orderFront(nil)
+        let page = try XCTUnwrap(lHosts(root).first { PanelPageKeyboard.membership(of: $0) == .page(.notes) },
+                                 "harness: the page host is in the root", file: file, line: line)
+        let container = try XCTUnwrap(page.superview, "harness: the page host sits in its container", file: file, line: line)
+        let slot = try XCTUnwrap(container.superview, "harness: the container sits in its slot", file: file, line: line)
+        waitForTestOperation("\(label): the page's first appear and task", file: file, line: line) {
+            root.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            return counts.appear >= 1 && counts.task >= 1
+        }
+        lTwoTurns("\(label): the first show's turns")
+        let first = counts.all
+
+        shown.page = false
+        waitForTestOperation("\(label): the hidden page leaves its slot once settled", file: file, line: line) {
+            root.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            return container.superview !== slot
+        }
+        lTwoTurns("\(label): the hide's turns")
+        XCTAssertFalse(page.isDescendant(of: root), "\(label): hidden and settled, the page is out of the root's tree",
+                       file: file, line: line)
+        XCTAssertEqual(counts.all, first, "\(label): hidden and settled, [appear, disappear, task] ran no hook",
+                       file: file, line: line)
+
+        shown.page = true
+        waitForTestOperation("\(label): the page back in its slot and drawn", file: file, line: line) {
+            root.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            return container.superview === slot && page.window === window && page.isDrawn
+        }
+        lTwoTurns("\(label): the show's turns")
+        XCTAssertEqual(counts.all, first, "\(label): shown again, [appear, disappear, task] ran no hook",
+                       file: file, line: line)
+    }
+
+    /// Test L (round 2, red first): a page that takes its hide's turn
+    /// (Notes) and one that does not (Calendar, Draw).
+    func testLAHiddenPageThatLeavesTheRootsTreeRunsNoAppearDisappearOrTaskHook() throws {
+        try lifeCycle(laysOutOnLeave: true)
+        try lifeCycle(laysOutOnLeave: false)
+    }
+}
