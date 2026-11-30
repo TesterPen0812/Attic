@@ -3327,7 +3327,7 @@ extension HiddenPagesCountersTests {
             XCTAssertFalse(rig.seed.logged.isEmpty, "harness: the seed holds Done log tasks")
             XCTAssertEqual(rig.state.selectedSection, .tasks, "harness: Tasks is shown")
 
-            func leg(_ name: String, _ change: () -> Void = {}) {
+            @MainActor func leg(_ name: String, _ change: () -> Void = {}) {
                 change()
                 pump(rig.content, rig.panel, seconds: 0.3)
                 let state = "CS3 n=\(scale) \(name)"
@@ -3498,7 +3498,7 @@ extension HiddenPagesCountersTests {
         try withRig { rig in
             let page = rig.page
             page.toggleCompletedToday()
-            func readLists() -> Int {
+            @MainActor func readLists() -> Int {
                 pump(rig.content, rig.panel, seconds: 0.2)
                 return page.rows(for: .now).count + page.rows(for: .backlog).count + page.doneDays().reduce(0) { $0 + $1.rows.count }
             }
