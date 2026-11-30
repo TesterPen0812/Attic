@@ -1897,7 +1897,7 @@ struct TasksPage: View {
                 let turning = key.turn?.matches(tab, entry.groupKey) ?? false
                 let folded = Self.shownFolded(turning ? key.turn : nil, folded: key.folded.contains(entry.groupKey))
                 if let id = entry.rowID {
-                    listCell(id, tab: tab, drawn: drawn)
+                    listCell(id, tab: tab, drawn: drawn).ladderIf(Ladder.noRowAX) { $0.accessibilityHidden(true) }
                         .id(id)
                         .opacity(key.reorderFade.contains(id) ? 0.001 : 1)
                         // A moved row pops back in with the feel (1, none, in Calm).
@@ -1992,7 +1992,7 @@ struct TasksPage: View {
                 .padding(.bottom, key.completedTodayExpanded ? AtticSpacing.s4 : 0)
                 if key.completedTodayExpanded {
                     ForEach(key.doneIDs, id: \.self) { id in
-                        listCell(id, tab: tab, drawn: drawn)
+                        listCell(id, tab: tab, drawn: drawn).ladderIf(Ladder.noRowAX) { $0.accessibilityHidden(true) }
                             .id(id)
                             .transition(.asymmetric(
                                 insertion: .identity,

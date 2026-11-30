@@ -581,6 +581,11 @@ struct KeptContentHost<Content: View>: NSViewRepresentable {
         let forwarded = KeptEnvironment(source: context.environment, hold: context.coordinator.hold, holding: !drawn)
         // Inside the forwarded environment, which would replace it.
         let known = content().environment(\.keptHost, context.coordinator.reference)
+        if Ladder.hiddenOut {
+            let out = known.modifier(LadderHiddenHost(hide: !drawn))
+            if let space { return AnyView(out.coordinateSpace(space).modifier(forwarded)) }
+            return AnyView(out.modifier(forwarded))
+        }
         if let space {
             return AnyView(known.coordinateSpace(space).modifier(forwarded))
         }
