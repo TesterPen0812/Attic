@@ -763,14 +763,8 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     /// Loaded pages of the Done log (lazily, a page at a time). Published
     /// through `doneResults`, as `doneSearch` is.
     private(set) var doneLogTasks: [TaskRecord] = [] {
-        didSet { doneLogVersion &+= 1; doneResultsChanged() }
+        didSet { doneResultsChanged() }
     }
-    /// Moves at every write of the loaded Done log's records or their families (PR 98 fix round
-    /// 2). They are values now: a save no longer changes them in place, and a reload puts fresh
-    /// records under the same ids. So the Done list and page token key on this, not the ids: a
-    /// list built at the save's revision moment, from the records loaded before it, is built
-    /// again once the reload brings the saved ones.
-    private var doneLogVersion: UInt64 = 0
     private(set) var doneLogHasMore = false {
         didSet { doneResultsChanged() }
     }
@@ -785,9 +779,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     private var doneResultsUnsent = false
     /// The loaded Done log tasks' subtasks, read with their page (Astra 19):
     /// an archived row shows its checklist from its archived family.
-    private var doneLogChildren: [UUID: [TaskRecord]] = [:] {
-        didSet { doneLogVersion &+= 1 }
-    }
+    private var doneLogChildren: [UUID: [TaskRecord]] = [:]
     private var doneLogQuery: String?
     /// The tag the loaded Done log pages were read for (T6).
     private var doneLogTag: TagPicks?
@@ -1057,8 +1049,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         let completedExpanded: Bool
         let today: DueDay
         let dateEnvironment: DatePresentationEnvironment
-        /// Done's loaded records (`doneLogVersion`).
-        let doneLog: UInt64
+        let doneLog: [UUID]
         let search: String
         /// Now's and Later's view (item 6).
         let view: TasksViewOptions
@@ -1088,7 +1079,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         #endif
         return PageToken(tab: tab, revision: searchQuery(for: tab).isEmpty ? store.taskDataRevision : store.revision, acknowledgementRevision: acknowledgementRevision, noteOwners: noteOwnersRevision, held: held.filter { $0.value.tab == tab }, expanded: expanded,
                   completedExpanded: tab == .now && completedTodayExpanded, today: today, dateEnvironment: dateEnvironment,
-                  doneLog: tab == .done ? doneLogVersion : 0, search: searchQuery(for: tab),
+                  doneLog: tab == .done ? doneLogTasks.map(\.id) : [], search: searchQuery(for: tab),
                   view: viewOptions(for: tab), tag: self.tab == tab ? tagPicks(on: tab) : .none,
                   folded: folded(on: tab), nextEvent: nextEvent(on: tab),
                   dayDrag: tab == .now && dayDragLive, owner: self.tab == tab && isPageShown)
@@ -1678,7 +1669,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         TasksRowStateCounts.listReadDepth += 1
         defer { TasksRowStateCounts.listReadDepth -= 1 }
         #endif
-        let key = DoneKey(revision: store.revision, loaded: doneLogVersion, search: doneSearch, tag: tagPicks,
+        let key = DoneKey(revision: store.revision, loaded: doneLogTasks.map(\.id), search: doneSearch, tag: tagPicks,
                           today: DueDay(date: services.now(), calendar: services.calendar()), dateEnvironment: dateEnvironment,
                           folded: folded(on: .done))
         if let doneCache, doneCache.key == key { return doneCache.days }
@@ -1704,8 +1695,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
 
     private struct DoneKey: Equatable {
         let revision: UInt64
-        /// The loaded records and families (`doneLogVersion`), not their ids.
-        let loaded: UInt64
+        let loaded: [UUID]
         let search: String
         let tag: TagPicks
         let today: DueDay
