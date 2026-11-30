@@ -1,0 +1,242 @@
+import Combine
+import Observation
+import SwiftData
+import XCTest
+@testable import Attic
+
+/// The task store's value records (`TaskRecord`, `TaskRecordIndex`). The pages read these instead
+/// of `TaskItem`s (design/content-scale-cause.md), so three things must hold: at every publish
+/// the records equal the tasks the store shows and logs; the lists, families and lookups built
+/// from records are the ones the store builds from its models; and reading them registers
+/// nothing with Observation.
+@MainActor
+final class ContentScaleTaskRecordTests: XCTestCase {
+    private final class Switch { var on = false }
+    private final class Told: @unchecked Sendable { var value = false }
+    private final class Clock { var value = Date(timeIntervalSince1970: 1_800_000_000) }
+    private struct Refused: Error {}
+
+    private func makeStore(failing: Switch = Switch(), clock: Clock = Clock()) throws -> TaskStore {
+        try makeTestStore(now: { clock.value }, persist: { context in
+            if failing.on { throw Refused() }
+            try context.save()
+        })
+    }
+
+    /// Every id the store has ever held in this test, so lookups are compared for gone ones too.
+    private var known: Set<UUID> = []
+
+    private func ids(_ tasks: [TaskItem]) -> [UUID] { tasks.map(\.id) }
+    private func ids(_ records: [TaskRecord]) -> [UUID] { records.map(\.id) }
+
+    /// The records against the models, everything a page asks: the two must give the same answer.
+    private func assertInStep(_ store: TaskStore, _ step: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        XCTAssertEqual(store.recordCheckFailures, [], "\(step): a publish found records that differ from the shown tasks", file: file, line: line)
+        XCTAssertEqual(store.shownRecordMismatches(), [], "\(step): the records differ from the shown tasks", file: file, line: line)
+        XCTAssertEqual(try store.loggedRecordMismatches(), [], "\(step): the Done log's records differ from a fresh read", file: file, line: line)
+        XCTAssertEqual(ids(store.shownRecords), ids(store.tasks), "\(step): the shown order", file: file, line: line)
+        for scope in TaskScope.allCases {
+            let models = store.snapshot(for: scope), records = store.recordSnapshot(for: scope)
+            XCTAssertEqual(records.sections.map(\.status), models.sections.map(\.status), "\(step): \(scope) sections", file: file, line: line)
+            XCTAssertEqual(records.sections.map { ids($0.tasks) }, models.sections.map { ids($0.tasks) }, "\(step): \(scope) order", file: file, line: line)
+            XCTAssertEqual(records.visibleCount, models.visibleCount, "\(step): \(scope) visible", file: file, line: line)
+            XCTAssertEqual(records.activeCount, models.activeCount, "\(step): \(scope) active", file: file, line: line)
+            XCTAssertEqual(store.openItemRecordCount(for: scope, matching: "a", tags: .none),
+                           store.openItemSearchCount(for: scope, matching: "a", tags: .none), "\(step): \(scope) find count", file: file, line: line)
+        }
+        XCTAssertEqual(ids(store.doneTodayRecords()), ids(store.doneTodayTasks()), "\(step): done today", file: file, line: line)
+        for id in known {
+            let model = store.task(withID: id), record = store.record(withID: id)
+            XCTAssertEqual(record?.id, model?.id, "\(step): shown \(id)", file: file, line: line)
+            let listed = store.listedTask(withID: id), listedRecord = store.listedRecord(withID: id)
+            XCTAssertEqual(listedRecord?.id, listed?.id, "\(step): listed \(id)", file: file, line: line)
+            if let listed, let listedRecord {
+                XCTAssertEqual(listedRecord, TaskRecord(listed, replacing: listedRecord), "\(step): listed values \(id)", file: file, line: line)
+            }
+            XCTAssertEqual(ids(store.subtaskRecords(of: id)), ids(store.subtasks(of: id)), "\(step): family of \(id)", file: file, line: line)
+            XCTAssertEqual(store.hasSubtaskRecords(id), store.hasSubtasks(id), "\(step): has family \(id)", file: file, line: line)
+            XCTAssertEqual(store.attachmentOwnerRecordID(for: id), store.attachmentOwnerID(for: id), "\(step): file owner \(id)", file: file, line: line)
+            XCTAssertEqual(ids(store.moveTargetRecords(forSubtask: id)), ids(store.moveTargets(forSubtask: id)), "\(step): move targets \(id)", file: file, line: line)
+            if let model, let record {
+                XCTAssertEqual(store.parentRecord(of: record)?.id, store.parent(of: model)?.id, "\(step): parent of \(id)", file: file, line: line)
+                XCTAssertEqual(ids(store.orderGroupRecords(of: record)), ids(store.orderGroup(of: model)), "\(step): order group \(id)", file: file, line: line)
+                XCTAssertEqual(store.matchesItemSearch(record, query: "a"), store.matchesItemSearch(model, query: "a"), "\(step): search \(id)", file: file, line: line)
+            }
+        }
+        XCTAssertEqual(store.listedRecords(withIDs: known).map { Set($0.keys) }, store.listedTasks(withIDs: known).map { Set($0.keys) },
+                       "\(step): listed batch", file: file, line: line)
+        print("CSTREC step=\(step) shown=\(store.tasks.count) logged=\(store.recordIndex.logged.count) known=\(known.count)")
+    }
+
+    private func create(_ store: TaskStore, _ title: String, status: TaskStatus = .todo, parent: UUID? = nil) throws -> UUID {
+        let task = try XCTUnwrap(store.create(title: title, status: status, parentID: parent), "harness: created \(title)")
+        known.insert(task.id)
+        return task.id
+    }
+
+    /// Every kind of write, a reload, a write from outside and a refused save: the records are in
+    /// step at each publish and give the answers the models give.
+    func testRecordsStayInStepWithTheShownAndLoggedTasks() throws {
+        TaskStore.checksRecordsAtPublish = true
+        defer { TaskStore.checksRecordsAtPublish = false }
+        let failing = Switch(), clock = Clock()
+        let store = try makeStore(failing: failing, clock: clock)
+        var publishes = 0
+        let subscription = store.$revision.sink { _ in publishes += 1 }
+        defer { subscription.cancel() }
+
+        let alpha = try create(store, "Alpha")
+        let beta = try create(store, "Beta", status: .inProgress)
+        let gamma = try create(store, "Gamma", status: .backlog)
+        let child1 = try create(store, "Alpha part one", parent: alpha)
+        let child2 = try create(store, "Alpha part two", parent: alpha)
+        let finished = try create(store, "Already had")
+        try assertInStep(store, "create")
+
+        func task(_ id: UUID) throws -> TaskItem { try XCTUnwrap(store.task(withID: id), "harness: \(id) is shown") }
+        XCTAssertTrue(store.rename(try task(beta), to: "Beta again"))
+        try assertInStep(store, "rename")
+        XCTAssertTrue(store.setPriority(.high, for: try task(gamma)))
+        XCTAssertTrue(store.setTags(["home", "area"], for: try task(alpha)))
+        XCTAssertTrue(store.update(try task(beta), dueDay: .some(DueDay(rawValue: "2031-03-04")), dueTimeMinutes: .some(600)))
+        try assertInStep(store, "fields")
+        XCTAssertEqual(store.record(withID: beta)?.dueTimeMinutes, 600)
+        XCTAssertEqual(store.record(withID: alpha)?.tags, ["area", "home"])
+
+        XCTAssertTrue(store.setStatus(.done, for: try task(child1)))
+        XCTAssertTrue(store.setStatus(.inProgress, for: try task(gamma)))
+        try assertInStep(store, "status")
+        XCTAssertTrue(store.reorder(taskID: gamma, relativeTo: beta))
+        try assertInStep(store, "reorder")
+        XCTAssertTrue(store.reparentSubtask(child2, to: beta))
+        try assertInStep(store, "reparent")
+        XCTAssertTrue(store.reparentSubtask(child2, to: nil))
+        try assertInStep(store, "promote")
+
+        let copies = try XCTUnwrap(store.duplicate(taskIDs: [alpha]), "harness: duplicated")
+        known.formUnion(copies.map(\.id))
+        try assertInStep(store, "duplicate")
+
+        // Finished, then logged by the daily cleanup; then back to Now.
+        XCTAssertTrue(store.setStatus(.done, for: try task(finished)))
+        XCTAssertTrue(store.completeFamily(taskID: alpha))
+        try assertInStep(store, "complete")
+        clock.value = clock.value.addingTimeInterval(3 * 24 * 60 * 60)
+        XCTAssertGreaterThan(store.moveCompletedToDoneLog(before: clock.value), 0, "harness: the cleanup logged finished tasks")
+        try assertInStep(store, "logged")
+        XCTAssertNil(store.record(withID: finished))
+        XCTAssertNotNil(store.listedRecord(withID: finished)?.doneLoggedAt, "a logged task is listed, from the records")
+        store.resetDoneLookupCounts()
+        _ = store.listedRecord(withID: finished); _ = store.listedRecords(withIDs: [finished, alpha, beta])
+        XCTAssertEqual(store.doneIndividualLookupFetches + store.doneBatchLookupFetches, 0, "a listed record needs no read")
+        XCTAssertTrue(store.restoreToNow(taskIDs: [finished]))
+        try assertInStep(store, "restore to Now")
+
+        // Recently Deleted and back.
+        XCTAssertTrue(store.delete(taskIDs: [beta]))
+        try assertInStep(store, "delete")
+        XCTAssertNil(store.listedRecord(withID: beta))
+        XCTAssertTrue(store.restoreDeleted(taskIDs: [beta]))
+        try assertInStep(store, "restore deleted")
+        XCTAssertTrue(store.delete(taskIDs: [alpha], includingDoneLog: true))
+        try assertInStep(store, "delete a logged family")
+
+        // A reload that changes nothing, then a write from another context and a reload.
+        let before = store.shownRecords
+        store.refresh()
+        try assertInStep(store, "reload")
+        XCTAssertEqual(store.shownRecords, before, "a reload that changed nothing leaves every record equal")
+        let outside = ModelContext(store.container)
+        let row = try XCTUnwrap(outside.fetch(FetchDescriptor<TaskItem>(predicate: #Predicate { $0.id == gamma })).first)
+        row.title = "Gamma from outside"
+        row.updatedAt = clock.value.addingTimeInterval(1)
+        try outside.save()
+        store.refresh()
+        try assertInStep(store, "outside write")
+        XCTAssertEqual(store.record(withID: gamma)?.title, "Gamma from outside")
+
+        // A refused save rolls back: the records show what is stored.
+        failing.on = true
+        XCTAssertFalse(store.rename(try task(gamma), to: "Never saved"))
+        failing.on = false
+        try assertInStep(store, "refused save")
+        XCTAssertEqual(store.record(withID: gamma)?.title, "Gamma from outside")
+        XCTAssertNil(store.create(title: ""), "harness: a blank title is refused")
+        try assertInStep(store, "refused create")
+        XCTAssertGreaterThan(publishes, 20, "harness: the store published at each step")
+    }
+
+    /// Reading records, their families and their lists tells Observation nothing, while the same
+    /// reads of the models do (the control).
+    func testRecordReadsTellObservationNothing() throws {
+        let store = try makeStore()
+        let parent = try create(store, "Parent")
+        _ = try create(store, "Child", parent: parent)
+        for index in 0..<6 { _ = try create(store, "Task \(index)", status: index % 2 == 0 ? .todo : .backlog) }
+
+        let control = Told()
+        let models = withObservationTracking {
+            store.snapshot(for: .tasks).sections.flatMap(\.tasks).map(\.title) + store.subtasks(of: parent).map(\.title)
+        } onChange: { control.value = true }
+        for task in store.tasks { task.pokeObserversForTesting() }
+        XCTAssertTrue(control.value, "control: the same reads of the models are told of a change")
+
+        let told = Told()
+        let records = withObservationTracking {
+            store.recordSnapshot(for: .tasks).sections.flatMap(\.tasks).map(\.title) + store.subtaskRecords(of: parent).map(\.title)
+                + store.shownRecords.map(\.title) + store.doneTodayRecords().map(\.title)
+                + [store.record(withID: parent)?.title, store.listedRecord(withID: parent)?.title].compactMap { $0 }
+                + ["\(store.openItemRecordCount(for: .backlog, matching: "Task", tags: .none))"]
+        } onChange: { told.value = true }
+        for task in store.tasks { task.pokeObserversForTesting() }
+        XCTAssertFalse(told.value, "a record read registered an observer on a task")
+        XCTAssertEqual(Array(records.prefix(models.count)), models, "the records give the lists the models give")
+    }
+
+    /// An edit that leaves a task's family as it was moves that task's slot only: no structure
+    /// and no scope is built again. A new task builds the structure once, on the next read.
+    func testAnEditThatKeepsTheFamilyRebuildsNoStructure() throws {
+        let store = try makeStore()
+        let parent = try create(store, "Parent")
+        let child = try create(store, "Child", parent: parent)
+        let other = try create(store, "Other", status: .inProgress)
+        func read() -> [[UUID]] {
+            TaskScope.allCases.flatMap { store.recordSnapshot(for: $0).sections.map { $0.tasks.map(\.id) } } + [store.subtaskRecords(of: parent).map(\.id)]
+        }
+        _ = read()
+        let index = store.recordIndex
+        index.resetStructureBuilds()
+        let snapshots = index.snapshotBuilds
+
+        XCTAssertTrue(store.rename(try XCTUnwrap(store.task(withID: other)), to: "Other, renamed"))
+        XCTAssertTrue(store.setStatus(.done, for: try XCTUnwrap(store.task(withID: child))))
+        XCTAssertTrue(store.setStatus(.backlog, for: try XCTUnwrap(store.task(withID: other))))
+        let after = read()
+        XCTAssertEqual(index.structureBuilds, 0, "an edit that kept the family rebuilt the structure")
+        XCTAssertEqual(index.snapshotBuilds, snapshots, "an edit that kept the family rebuilt a scope")
+        XCTAssertEqual(after, TaskScope.allCases.flatMap { store.snapshot(for: $0).sections.map { $0.tasks.map(\.id) } } + [store.subtasks(of: parent).map(\.id)],
+                       "the slots moved in place are where the models' lists put them")
+        XCTAssertEqual(store.recordSnapshot(for: .backlog).sections.first?.tasks.first?.title, "Other, renamed")
+
+        _ = try create(store, "New")
+        _ = read()
+        XCTAssertEqual(index.structureBuilds, 1, "a new task builds the structure once")
+    }
+
+    /// A row shown ahead of its save is a changed copy of a record, with the model's own rules.
+    func testARecordCopyFollowsTheModelsRules() throws {
+        let store = try makeStore()
+        let id = try create(store, "Dated")
+        XCTAssertTrue(store.update(try XCTUnwrap(store.task(withID: id)), dueDay: .some(DueDay(rawValue: "2031-03-04")), dueTimeMinutes: .some(90)))
+        var copy = try XCTUnwrap(store.record(withID: id))
+        XCTAssertEqual(copy.dueTimeMinutes, 90)
+        copy.dueDay = nil
+        XCTAssertNil(copy.dueTimeMinutesRaw, "clearing the day clears the clock, as on the model")
+        copy.status = .done
+        copy.tags = ["b", "a"]
+        XCTAssertEqual(copy.statusRaw, TaskStatus.done.rawValue)
+        XCTAssertEqual(copy.tags, ["a", "b"])
+        XCTAssertNotEqual(copy, store.record(withID: id), "the copy is its own value")
+        XCTAssertEqual(store.record(withID: id)?.dueTimeMinutes, 90, "the store's record is untouched")
+    }
+}
