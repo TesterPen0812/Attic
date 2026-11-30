@@ -4430,7 +4430,13 @@ extension NotesPageController {
             return undoLibrary()
         }
     }
-    func redoLibraryDurably() async -> Bool { await performAfterRecovery { redoLibrary() } }
+    func redoLibraryDurably() async -> Bool {
+        NSLog("PR97DIAG redo start recoveryWork=%d", recoveryWork != nil ? 1 : 0)
+        var ran = false
+        let r = await performAfterRecovery { ran = true; return redoLibrary() }
+        NSLog("PR97DIAG redo end ran=%d result=%d canUndo=%d err=%@", ran ? 1 : 0, r ? 1 : 0, canUndoLibrary ? 1 : 0, store.lastErrorMessage ?? "nil")
+        return r
+    }
 
     @discardableResult
     func undoLibrary() -> Bool { undoRoute.undo(in: .notesLibrary) }
@@ -4520,8 +4526,10 @@ extension NotesPageController {
     }
 
     private func pinOutcome(_ pinned: Bool, noteID: UUID) -> UndoOutcome {
-        guard store.note(withID: noteID) != nil else { return .obsolete }
-        switch applyPinned(pinned, noteID: noteID) {
+        guard store.note(withID: noteID) != nil else { NSLog("PR97DIAG pinOutcome obsolete"); return .obsolete }
+        let diag = applyPinned(pinned, noteID: noteID)
+        NSLog("PR97DIAG pinOutcome pinned=%d result=%@ err=%@", pinned ? 1 : 0, "\(diag)", store.lastErrorMessage ?? "nil")
+        switch diag {
         case .changed, .unchanged: return .applied
         case .failed: return .failed
         }

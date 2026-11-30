@@ -409,6 +409,7 @@ final class NotesLibraryModel: ObservableObject {
     /// failed read is not tried again for that revision.
     private func readProposals(_ store: NoteStore, revision: UInt64) {
         guard proposalIDs?.revision != revision, failedProposalRevision != revision else { return }
+        NSLog("PR97DIAG readProposals revision=%llu", revision)
         do {
             let edits = try store.fetchAuxiliary(FetchDescriptor<NotePendingEdit>())
             proposalIDs = (revision, Set(edits.map(\.noteID)))
