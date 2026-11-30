@@ -31,7 +31,7 @@ final class PhaseXHunt8Tests: XCTestCase {
     }
 
     private func descendants(of view: NSView) -> [NSView] {
-        view.subviews + view.subviews.flatMap { descendants(of: $0) }
+        view.atticSubviewsWithDetachedPages + view.atticSubviewsWithDetachedPages.flatMap { descendants(of: $0) }
     }
 
     private func rgba(_ color: NSColor?) -> [Int] {

@@ -315,7 +315,7 @@ final class PanelIntegrationTests: XCTestCase {
     }
 
     private func pageWideViews(_ name: String, in root: NSView) -> [NSView] {
-        (root.className.hasSuffix(name) ? [root] : []) + root.subviews.flatMap { pageWideViews(name, in: $0) }
+        (root.className.hasSuffix(name) ? [root] : []) + root.atticSubviewsWithDetachedPages.flatMap { pageWideViews(name, in: $0) }
     }
 
     /// PR 69 fix round 1, item 3: a size change that is no drag reaches the
@@ -1181,7 +1181,7 @@ final class PanelIntegrationTests: XCTestCase {
         let controls = try XCTUnwrap(chrome?.controls)
         followupSwitch(panel, to: .tasks)
         XCTAssertFalse(session.engine.find.isShown, "Find releases its input without refocusing on leave")
-        let window = try XCTUnwrap(editor.window)
+        let window: NSWindow = panel.controller.panelForTesting
         window.makeFirstResponder(nil)
         let responder = window.firstResponder
         let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
@@ -1226,7 +1226,7 @@ final class PanelIntegrationTests: XCTestCase {
         cell.insertText("late", replacementRange: NSRange(location: 0, length: 0))
         XCTAssertEqual(engine.document(), before, "retaining the table cannot retain permission to edit it")
         XCTAssertFalse(engine.allowsTableCellEdit)
-        let window = try XCTUnwrap(engine.textView?.window)
+        let window: NSWindow = panel.controller.panelForTesting
         window.makeFirstResponder(nil)
         let responder = window.firstResponder
         cell.doCommand(by: #selector(NSResponder.insertTab(_:)))

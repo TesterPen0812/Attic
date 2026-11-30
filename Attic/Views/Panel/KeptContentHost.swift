@@ -13,7 +13,7 @@ import SwiftUI
 /// queries while it is not. A tab host is always attached to the window. A
 /// shell page's host (Notes, Calendar, Draw) leaves the window once its hide
 /// has settled and is put back in the update that draws it
-/// (`detachesWhenSettled`; page-detach-30nov-brief.md). `isHidden` is never
+/// (`detachment`; page-detach-30nov-brief.md). `isHidden` is never
 /// used: it measured worse than leaving the window (page-boundary-30nov.md,
 /// "Hide and detach").
 final class KeptContentHostingView: NSHostingView<AnyView> {

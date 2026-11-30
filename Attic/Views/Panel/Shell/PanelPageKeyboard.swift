@@ -56,11 +56,14 @@ enum PanelPageKeyboard {
     /// hidden in its panel, and no kept host above it is out of use. Views
     /// outside an AtticPanel are not the panel's to refuse.
     static func mayTakeKeyboard(_ view: NSView) -> Bool {
-        guard let panel = view.window as? AtticPanel else { return true }
+        // A view out of any window sits in a hidden page that left it
+        // (`KeptContentHostingView.detachment`): its host's use decides.
+        if view.window != nil, !(view.window is AtticPanel) { return true }
+        let panel = view.window as? AtticPanel
         var current: NSView? = view
         while let candidate = current {
             if let host = candidate as? KeptContentHostingView, !host.isInteractive { return false }
-            if case .page(let page)? = membership(of: candidate), !panel.showsPage(page) { return false }
+            if let panel, case .page(let page)? = membership(of: candidate), !panel.showsPage(page) { return false }
             current = candidate.superview
         }
         return true
