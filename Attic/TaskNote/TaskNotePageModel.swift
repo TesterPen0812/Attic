@@ -272,7 +272,7 @@ final class TaskNotePageModel: ObservableObject {
         }
         // A page opened on a task that is already deleted (from All notes,
         // § 2.7.2 row 1): the head and the block read as they were.
-        if task == nil, !head.exists, rows.isEmpty, let deleted = store.deletedFamily(rootID: taskID) {
+        if task == nil, !head.exists, rows.isEmpty, let deleted = store.deletedFamilyRecords(rootID: taskID) {
             var was = Head(title: deleted.root.title, state: TaskRowPresentation.state(deleted.root.status),
                            priority: TaskRowPresentation.priority(deleted.root.priority), due: nil,
                            tags: deleted.root.tags,

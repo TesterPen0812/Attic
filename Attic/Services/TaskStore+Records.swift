@@ -25,8 +25,8 @@ extension TaskStore {
         return found
     }
 
-    /// Every shown task, subtasks included, in no particular order.
-    var shownRecords: [TaskRecord] { Array(recordIndex.shown.values) }
+    /// Every shown task, subtasks included, in the store's own order (`tasks`).
+    var shownRecords: [TaskRecord] { recordIndex.order.compactMap { recordIndex.shown[$0] } }
 
     /// Invalid and orphaned links remain visible as roots, as with `parent(of:)`.
     func parentRecord(of record: TaskRecord) -> TaskRecord? { recordIndex.parent(of: record) }

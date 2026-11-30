@@ -214,6 +214,9 @@ final class TaskRecordIndex {
     private(set) var shown: [UUID: TaskRecord] = [:]
     /// Tasks in the Done log (never one in Recently Deleted), subtasks included.
     private(set) var logged: [UUID: TaskRecord] = [:]
+    /// The shown tasks' ids in the store's own order (`TaskStore.tasks`): what a list that shows
+    /// them unsorted (Calendar's day) keeps.
+    private(set) var order: [UUID] = []
 
     private final class Structure {
         /// A validated child → its parent: the parent is shown and is itself top-level.
@@ -242,10 +245,13 @@ final class TaskRecordIndex {
     func reset(shown tasks: [TaskItem], logged loggedTasks: [TaskItem]) {
         var nextShown: [UUID: TaskRecord] = [:], nextLogged: [UUID: TaskRecord] = [:]
         nextShown.reserveCapacity(tasks.count); nextLogged.reserveCapacity(loggedTasks.count)
+        var nextOrder: [UUID] = []
+        nextOrder.reserveCapacity(tasks.count)
         for task in tasks {
             let id = task.id
             guard nextShown[id] == nil else { continue }
             nextShown[id] = TaskRecord(task, replacing: shown[id] ?? logged[id])
+            nextOrder.append(id)
         }
         for task in loggedTasks {
             let id = task.id
@@ -257,8 +263,12 @@ final class TaskRecordIndex {
         #endif
         shown = nextShown
         logged = nextLogged
+        order = nextOrder
         structureCache = nil
     }
+
+    /// The shown order after a save that changed which tasks are shown.
+    func setOrder(_ ids: [UUID]) { order = ids }
 
     /// One saved change: `winners` holds the shown replica of every changed id that still exists.
     func apply(changed ids: Set<UUID>, winners: [TaskItem]) {

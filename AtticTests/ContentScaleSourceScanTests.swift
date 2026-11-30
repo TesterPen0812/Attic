@@ -145,8 +145,10 @@ final class ContentScaleSourceScanTests: XCTestCase {
         let members = ["task\\(withID:", "listedTask\\(withID:", "listedTasks\\(withIDs:", "subtasks\\(of:", "parent\\(of:",
                        "snapshot\\(for:", "doneTodayTasks\\(", "orderedTasks\\(for:", "orderGroup\\(of:", "moveTargets\\(forSubtask:",
                        "doneLog\\(\\)", "doneLogTasks\\(withIDs:", "doneLogSubtasks\\(of", "doneLogFamilies\\(ofParents:",
-                       "indexedDoneLogPage\\(", "readDoneLogSubtasks\\(of", "readListedSubtasks\\(of:", "deletedFamily\\(rootID:"]
-        let pattern = "\\.(" + members.joined(separator: "|") + ")|\\b(store|taskStore|tasks)\\.tasks\\b"
+                       "indexedDoneLogPage\\(", "readDoneLogSubtasks\\(of", "readListedSubtasks\\(of:", "deletedFamily\\(rootID:",
+                       "hasSubtasks\\(", "openItemSearchCount\\(", "attachmentOwnerID\\(for:", "note\\(withID:", "notes\\b(?!\\.)"]
+        // On a store only: `TasksTabOrder.parent(of:in:)` is the page's own.
+        let pattern = "([sS]tore|\\btasks)\\.(" + members.joined(separator: "|") + ")|\\b(store|taskStore|tasks)\\.tasks\\b"
         let found = try pageLines().filter { matches(pattern, $0.code) }
         XCTAssertTrue(found.isEmpty, "page files call a store member that hands out task objects (\(found.count)):\n" + report(found))
     }
