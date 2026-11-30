@@ -416,6 +416,9 @@ struct TaskNotePage: View {
     private var leaveTitle: String { placement == .window ? String(localized: "Move to Panel") : backTitle }
 
     var body: some View {
+        #if DEBUG
+        let _ = TaskNoteRouteHostCounts.pageBodyEvaluations += 1
+        #endif
         ZStack(alignment: .bottom) {
             TaskNoteHostRepresentable(presenter: presenter, chrome: chrome, columnInset: columnInset,
                                       topInset: topInset, bottomInset: bottomInset, design: design,
