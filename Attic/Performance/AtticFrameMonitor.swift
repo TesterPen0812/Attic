@@ -128,6 +128,14 @@ enum LadderProbe {
         guard revealsSeen == 1 else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { MainActor.assumeIsolated { walk("reveal1") } }
     }
+    /// The first four page changes (the rig's warm visit, before anything is timed): a walk 1.2 s after each, `sw1`...`sw4`.
+    nonisolated(unsafe) static var sectionChanges = 0
+    @MainActor static func sectionChanged() {
+        sectionChanges += 1
+        let n = sectionChanges
+        guard n <= 4 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { MainActor.assumeIsolated { walk("sw\(n)") } }
+    }
     @MainActor static func walk(_ label: String) {
         for w in NSApp.windows where w.isVisible {
             guard let root = w.contentView?.superview ?? w.contentView else { continue }
