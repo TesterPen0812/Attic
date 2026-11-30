@@ -43,7 +43,6 @@ struct TaskRecord: Equatable, Sendable, Identifiable {
     /// The record of `task` as it is now. `previous` is the record this one replaces, if any: its
     /// decoded attachment list is reused while the stored payload is the same bytes, so a reload
     /// decodes nothing that did not change.
-    @MainActor
     init(_ task: TaskItem, replacing previous: TaskRecord? = nil) {
         id = task.id
         associationGeneration = task.associationGeneration
@@ -239,7 +238,7 @@ final class TaskRecordIndex {
 
     // MARK: Writing (the store only)
 
-    /// A full reload: every record is replaced. A record equal to the one it replaces keeps it.
+    /// A full reload: every record is built again from the fresh rows.
     func reset(shown tasks: [TaskItem], logged loggedTasks: [TaskItem]) {
         var nextShown: [UUID: TaskRecord] = [:], nextLogged: [UUID: TaskRecord] = [:]
         nextShown.reserveCapacity(tasks.count); nextLogged.reserveCapacity(loggedTasks.count)
