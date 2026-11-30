@@ -3219,3 +3219,144 @@ extension HiddenPagesCountersTests {
         try contentScaleCallsGuard(notes: 450)
     }
 }
+
+// MARK: - A hidden page leaves the window (page-detach-30nov-brief.md)
+
+extension HiddenPagesCountersTests {
+    /// A page's kept host, found in the window (so while it is shown).
+    private func pageHostInWindow(_ page: PanelPage, _ rig: Rig) -> KeptContentHostingView? {
+        func hosts(_ view: NSView) -> [KeptContentHostingView] {
+            ((view as? KeptContentHostingView).map { [$0] } ?? []) + view.subviews.flatMap(hosts)
+        }
+        return hosts(rig.content).first { PanelPageKeyboard.membership(of: $0) == .page(page) }
+    }
+
+    /// Each page's host, taken while shown; Tasks is shown and settled after.
+    private func pageHosts(_ pages: [PanelPage], _ rig: Rig) -> [PanelPage: KeptContentHostingView] {
+        var found: [PanelPage: KeptContentHostingView] = [:]
+        for page in pages {
+            show(page, rig)
+            found[page] = pageHostInWindow(page, rig)
+            XCTAssertNotNil(found[page], "harness: \(page) shown has its kept host in the window")
+        }
+        show(.tasks, rig)
+        return found
+    }
+
+    private func assertLeftTheWindow(_ page: PanelPage, _ host: KeptContentHostingView?, _ label: String,
+                                     file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertNotNil(host, "\(label): hidden \(page)'s host is kept", file: file, line: line)
+        XCTAssertNil(host?.window, "\(label): hidden and settled, \(page)'s host is out of the window", file: file, line: line)
+        XCTAssertNotNil(host?.superview, "\(label): \(page)'s host stays in its container", file: file, line: line)
+        XCTAssertNil(host?.superview?.superview, "\(label): \(page)'s container left its slot", file: file, line: line)
+    }
+
+    /// PD1 (brief: the DET arm; items 2 and 4). Hidden behind Tasks and
+    /// settled, each page's host is out of the window and alive in its
+    /// container. The switch puts the same host back in the update that
+    /// draws it, filling its slot, and Notes arrives built: no row of its
+    /// library runs. (Its lifetime past a dock-back: `PanelPullOutTests`.)
+    func testPD1AHiddenPageLeavesTheWindowAndIsBackBuiltInTheUpdateThatDrawsIt() throws {
+        let pages = [PanelPage.notes, .calendar, .canvas]
+        try withRig { rig in
+            let hosts = pageHosts(pages, rig)
+            for page in pages {
+                let host = hosts[page]
+                assertLeftTheWindow(page, host, "PD1")
+                let container = host?.superview
+                let shellBefore = Self.shellRuns
+                let before = snapshot(rig)
+                rig.state.switchPage(to: page.section, motion: .instant)
+                var inWindow: NSWindow?
+                var fills = false
+                waitForTestOperation("the first frame with \(page) shown") {
+                    rig.content.layoutSubtreeIfNeeded()
+                    guard Self.shellRuns > shellBefore else { return false }
+                    inWindow = host?.window
+                    if let container, let slot = container.superview, let host {
+                        fills = container.frame == slot.bounds && host.frame == container.bounds
+                    }
+                    rig.panel.displayIfNeeded()
+                    return true
+                }
+                let counts = Self.diff(snapshot(rig), before)
+                XCTAssertTrue(inWindow === rig.panel, "PD1 \(page): back in the window in the update that draws it")
+                XCTAssertTrue(fills, "PD1 \(page): back at its slot's size in that update")
+                XCTAssertTrue(pageHostInWindow(page, rig) === host, "PD1 \(page): the same host, built, is shown")
+                if page == .notes {
+                    XCTAssertEqual(counts["NotesLibraryRows", default: 0], 0, "PD1: Notes arrives built (no library row ran)")
+                }
+                pump(rig.content, rig.panel)
+                show(.tasks, rig)
+                assertLeftTheWindow(page, host, "PD1 again")
+            }
+        }
+    }
+
+    /// PD2 (brief item 2): a page hidden through a live resize stays out
+    /// of the window through every step and the release, and the layout it
+    /// owes lands in the update that draws it: its first frame shown has the
+    /// final size (as RZ3 reads it).
+    func testPD2APageHiddenThroughAResizeHasTheSizeInItsFirstFrameBack() throws {
+        try withRig { rig in
+            let pages = [PanelPage.notes, .calendar, .canvas]
+            let hosts = pageHosts(pages, rig)
+            var before: [ObjectIdentifier: CGFloat] = [:]
+            for page in pages { before.merge(widths(of: page, rig)) { first, _ in first } }
+            let start = rig.state.panelSize
+            rig.state.setInteractionLock(.windowResize, isActive: true)
+            oneFrame(rig)
+            for step in 1...Self.dragSteps {
+                resize(rig, to: dragSize(start, step: step))
+                oneFrame(rig)
+                for page in pages where step == 1 || step == Self.dragSteps {
+                    assertLeftTheWindow(page, hosts[page], "PD2 step \(step)")
+                }
+            }
+            release(rig)
+            waitForTestOperation("the release's pass") {
+                oneFrame(rig)
+                return rig.state.retainedPageSizeDuringLiveResize == nil
+            }
+            pump(rig.content, rig.panel)
+            for page in pages { assertLeftTheWindow(page, hosts[page], "PD2 after the release") }
+            let grown = dragSize(start, step: Self.dragSteps).width - start.width
+            for page in pages { assertFirstShownFrameTookTheSize(page, rig, before: before, grown: grown, "PD2") }
+        }
+    }
+
+    /// PD3 (brief item 4): a page out of the window takes the window's
+    /// appearance and scale when it is back. The appearance changes while
+    /// Notes is away; Notes' views have it in its first frame shown.
+    func testPD3APageBackInTheWindowTakesTheAppearanceChangedWhileItWasAway() throws {
+        try withRig { rig in
+            let hosts = pageHosts([.notes], rig)
+            assertLeftTheWindow(.notes, hosts[.notes], "PD3")
+            let previous = rig.content.appearance
+            defer { rig.content.appearance = previous }
+            let shownName = rig.content.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua])
+            let other: NSAppearance.Name = shownName == .darkAqua ? .aqua : .darkAqua
+            rig.content.appearance = NSAppearance(named: other)
+            oneFrame(rig)
+            pump(rig.content, rig.panel)
+            assertLeftTheWindow(.notes, hosts[.notes], "PD3 after the change")
+            let shellBefore = Self.shellRuns
+            rig.state.switchPage(to: PanelPage.notes.section, motion: .instant)
+            var seen: (host: NSAppearance.Name?, scroll: [NSAppearance.Name?], scale: CGFloat?)?
+            waitForTestOperation("the first frame with Notes shown") {
+                rig.content.layoutSubtreeIfNeeded()
+                guard Self.shellRuns > shellBefore else { return false }
+                let host = hosts[.notes]
+                seen = (host?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]),
+                        host.map { Self.roomScrolls(in: $0).map { $0.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) } } ?? [],
+                        host?.window?.backingScaleFactor)
+                rig.panel.displayIfNeeded()
+                return true
+            }
+            XCTAssertEqual(seen?.host, other, "PD3: Notes' host has the appearance set while it was away")
+            XCTAssertFalse(seen?.scroll.isEmpty ?? true, "harness: Notes' library scroll view is read")
+            for name in seen?.scroll ?? [] { XCTAssertEqual(name, other, "PD3: Notes' library has the appearance in its first frame") }
+            XCTAssertEqual(seen?.scale, rig.panel.backingScaleFactor, "PD3: Notes takes the window's scale")
+        }
+    }
+}
