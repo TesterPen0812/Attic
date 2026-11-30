@@ -1307,6 +1307,11 @@ final class PanelChromeInteractionState {
 /// The window server still treats a transparent borderless panel as a
 /// rectangle. Keep AppKit's responder hit test aligned with the visible
 /// squircle so transparent corner pixels cannot obstruct the app behind it.
+/// PS (round 2 ruling): hidden pages park here, outside the root host.
+extension AtticPanelContentContainer: KeptPageParkingHost {
+    var keptPageParkingView: NSView { KeptPageParkingView.place(in: self) }
+}
+
 final class AtticPanelContentContainer: NSView {
     let hostingView: AtticPanelHostingView
     private let motionView = NSView()

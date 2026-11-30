@@ -214,6 +214,9 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
     /// gave first responder that no key reached; hb-step1/pr41-c).
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        #if DEBUG
+        if window == nil { KeptContentHostCounts.windowLosses += 1 }
+        #endif
         if window == nil, joinLink != nil {
             stopJoining()
             isAccessible = isInteractive
@@ -330,7 +333,7 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
     /// never moves the keyboard: while a view in the page still holds it,
     /// the page stays (`KeptContentHostCounts.detachRefusals`).
     private func detachWhenSettled() {
-        guard let detachment, !detachment.isDetached, !waitsToDetach else { return }
+        guard KeptContentDetachment.form != .none, let detachment, !detachment.isDetached, !waitsToDetach else { return }
         waitsToDetach = true
         let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, CFIndex.max) { [weak self] observer, _ in
             let done: Bool = MainActor.assumeIsolated {
@@ -359,8 +362,24 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
             #endif
             return
         }
+        // SCRATCH switch (round 2 ruling): where the container goes. PS and
+        // PW move it in one step (`addSubview` on the place), so it never
+        // passes through no window.
+        let place: NSView?
+        switch KeptContentDetachment.form {
+        case .none: return
+        case .detach: place = nil
+        case .sameWindow:
+            // No parking place in this window: the page stays, as on the trunk.
+            guard let host = window.contentView as? KeptPageParkingHost else { return }
+            place = host.keptPageParkingView
+        case .parkingWindow: place = KeptPageParkingWindow.place
+        }
+        if let place, place.appearance?.name != parent.effectiveAppearance.name {
+            place.appearance = parent.effectiveAppearance
+        }
         detachment.hold(container, from: parent)
-        container.removeFromSuperview()
+        if let place { place.addSubview(container) } else { container.removeFromSuperview() }
         #if DEBUG
         KeptContentHostCounts.detaches += 1
         #endif
@@ -561,6 +580,71 @@ extension NSView {
 }
 #endif
 
+/// SCRATCH switch (round 2 ruling, page-detach-30nov-brief.md): where a
+/// page's container goes once its hide has settled. `none` is the trunk
+/// (it stays), `detach` takes it out of the window (round 1, dfbdf620),
+/// `sameWindow` (PS) parks it in its own window outside the root host,
+/// `parkingWindow` (PW) parks it in a window of ours never ordered in.
+enum KeptPageParkForm: String {
+    case none, detach, sameWindow, parkingWindow
+}
+
+extension KeptContentDetachment {
+    static var form: KeptPageParkForm = .detach
+}
+
+/// A window's content view that offers hidden pages a parking place
+/// outside the root host's tree (PS). The panel's content container does.
+@MainActor
+protocol KeptPageParkingHost: NSView {
+    var keptPageParkingView: NSView { get }
+}
+
+/// Where a hidden page's container waits: outside the window's bounds with
+/// a fixed frame, never resized with the panel (its pages keep their size),
+/// taking no clicks and no accessibility reads.
+final class KeptPageParkingView: NSView {
+    init() {
+        super.init(frame: CGRect(x: -32_768, y: -32_768, width: 1, height: 1))
+        autoresizingMask = []
+        autoresizesSubviews = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override var acceptsFirstResponder: Bool { false }
+    override func isAccessibilityElement() -> Bool { false }
+    override func accessibilityChildren() -> [Any]? { [] }
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? { nil }
+
+    /// The parking place in `host`, made at its back the first time.
+    static func place(in host: NSView) -> NSView {
+        if let place = host.subviews.first(where: { $0 is KeptPageParkingView }) { return place }
+        let place = KeptPageParkingView()
+        host.addSubview(place, positioned: .below, relativeTo: nil)
+        return place
+    }
+}
+
+/// PW's place: one window of ours, never ordered in.
+@MainActor
+enum KeptPageParkingWindow {
+    private static var window: NSWindow?
+
+    static var place: NSView {
+        if let view = window?.contentView { return view }
+        let made = NSWindow(contentRect: CGRect(x: -32_768, y: -32_768, width: 1, height: 1),
+                            styleMask: [.borderless], backing: .buffered, defer: true)
+        made.isReleasedWhenClosed = false
+        let view = KeptPageParkingView()
+        made.contentView = view
+        window = made
+        return view
+    }
+}
+
 /// The container the slot sizes; the host fills it.
 final class KeptContentContainer: NSView {
     #if DEBUG
@@ -685,6 +769,10 @@ struct KeptContentHost<Content: View>: NSViewRepresentable {
 
     /// A page dismantled while out of the window is let go with its view.
     static func dismantleNSView(_ container: KeptContentContainer, coordinator: Coordinator) {
+        // A parked container is held by its parking place too: let it go.
+        if coordinator.detachment.container === container, container.superview is KeptPageParkingView {
+            container.removeFromSuperview()
+        }
         coordinator.detachment.release()
     }
 
@@ -920,6 +1008,8 @@ enum KeptContentHostCounts {
     static var detaches = 0
     static var reattaches = 0
     static var detachRefusals = 0
+    /// Hosts that moved to no window (`viewDidMoveToWindow` with nil).
+    static var windowLosses = 0
     static var roots = Split()
     /// `updateNSView` calls, by drawn or not.
     static var updates = Split()
@@ -945,6 +1035,7 @@ enum KeptContentHostCounts {
         detaches = 0
         reattaches = 0
         detachRefusals = 0
+        windowLosses = 0
         roots = Split()
         updates = Split()
         environments = Split()

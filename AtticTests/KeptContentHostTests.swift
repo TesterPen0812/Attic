@@ -931,6 +931,7 @@ extension KeptContentHostTests {
         }
         lTwoTurns("\(label): the first show's turns")
         let first = counts.all
+        KeptContentHostCounts.windowLosses = 0
 
         shown.page = false
         waitForTestOperation("\(label): the hidden page leaves its slot once settled", file: file, line: line) {
@@ -939,6 +940,7 @@ extension KeptContentHostTests {
             return container.superview !== slot
         }
         lTwoTurns("\(label): the hide's turns")
+        print("TESTL \(label) parked superview=\(container.superview.map { String(describing: type(of: $0)) } ?? "nil") window=\(page.window.map { String(describing: type(of: $0)) } ?? "nil") sameWindow=\(page.window === window) windowVisible=\(page.window?.isVisible ?? false) scale=\(page.window?.backingScaleFactor ?? 0) appearance=\(page.effectiveAppearance.name.rawValue)")
         XCTAssertFalse(page.isDescendant(of: root), "\(label): hidden and settled, the page is out of the root's tree",
                        file: file, line: line)
         XCTAssertEqual(counts.all, first, "\(label): hidden and settled, [appear, disappear, task] ran no hook",
@@ -953,6 +955,8 @@ extension KeptContentHostTests {
         lTwoTurns("\(label): the show's turns")
         XCTAssertEqual(counts.all, first, "\(label): shown again, [appear, disappear, task] ran no hook",
                        file: file, line: line)
+        // SCRATCH (arms): which form ran, and whether the page host ever had no window.
+        print("TESTL \(label) form=\(KeptContentDetachment.form.rawValue) counts=\(counts.all) first=\(first) windowLosses=\(KeptContentHostCounts.windowLosses) parkedIn=\(String(describing: type(of: slot)))")
     }
 
     /// Test L (round 2, red first): a page that takes its hide's turn
@@ -961,4 +965,9 @@ extension KeptContentHostTests {
         try lifeCycle(laysOutOnLeave: true)
         try lifeCycle(laysOutOnLeave: false)
     }
+}
+
+// SCRATCH (round 2 arms): test L's content view offers PS a parking place, as the panel's does.
+extension KeptContentHostTests.LContentView: KeptPageParkingHost {
+    var keptPageParkingView: NSView { KeptPageParkingView.place(in: self) }
 }
