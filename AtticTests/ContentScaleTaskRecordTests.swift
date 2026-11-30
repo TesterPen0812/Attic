@@ -1,5 +1,7 @@
+import AppKit
 import Combine
 import Observation
+import SwiftUI
 import SwiftData
 import XCTest
 @testable import Attic
@@ -332,6 +334,68 @@ final class ContentScaleTaskRecordTests: XCTestCase {
         XCTAssertEqual(store.listedRecord(withID: bank)?.title, "Call the bank again", "the record's title")
         XCTAssertEqual(logged("Call the bank again"), bank, "the Done page shows the saved title")
         XCTAssertEqual(store.listedRecord(withID: bank)?.status, .done, "and the task stays done")
+    }
+
+    /// PR 98 fix round 2: the same steps on a hosted Tasks page, through the row's title field and
+    /// its Return (the page's commit, `commitTitleAcknowledged`), with the Done rows drawn. The Done
+    /// list was cached on the loaded ids and the store's revision (`DoneKey`): the save's revision
+    /// moment brought the drawn rows up from the records loaded before it, and the Done log's
+    /// reload then put in fresh records under the same ids, so the page kept the old title.
+    func testADoneRowRenamedInItsFieldOnAHostedPageShowsTheSavedTitle() throws {
+        let container = try PersistenceController.makeContainer(inMemory: true, cloudSyncEnabled: false)
+        try TasksPagePreview.seedDemo(in: container)
+        let store = TaskStore(container: container)
+        let model = TasksPageModel(library: AtticLibrary(tasks: store))
+        let size = CGSize(width: 344, height: 520)
+        let host = NSHostingView(rootView: TasksPage(model: model, store: store,
+            layout: PanelPageLayout(cornerSize: 52, panelSize: size), addBarFocused: .constant(false))
+            .frame(width: size.width, height: size.height).atticDesign(.default))
+        host.frame = CGRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = host
+        defer { window.close() }
+        func update(_ seconds: TimeInterval = 0.1) {
+            RunLoop.current.run(until: Date().addingTimeInterval(seconds)); host.layoutSubtreeIfNeeded()
+        }
+        func titleField(in view: NSView) -> AtticTokenTextView? {
+            if let field = view as? AtticTokenTextView, field.accessibilityIdentifier() == "AtticTitleField" { return field }
+            for child in view.subviews { if let found = titleField(in: child) { return found } }
+            return nil
+        }
+        func drawnTitles() -> [String] { model.doneDays().flatMap { $0.rows.map(\.model.title) } }
+        update()
+        model.select(tab: .done); update(0.4)
+        model.loadDoneLogIfNeeded(); update()
+        func logged(_ title: String) -> UUID? { model.doneLogTasks.first { $0.title == title }?.id }
+        let payRent = try XCTUnwrap(logged("Pay rent"), "harness: the seed's Done log")
+        let bank = try XCTUnwrap(logged("Call the bank"), "harness: the seed's Done log")
+        XCTAssertTrue(drawnTitles().contains("Call the bank"), "harness: the Done page draws the log")
+
+        // ⌫ and ⌘Z, as the UI test does.
+        model.selectOnly(payRent)
+        XCTAssertTrue(model.delete([payRent]).isApplied, "⌫ deletes the Done row"); update()
+        XCTAssertTrue(model.undo().isApplied, "⌘Z"); update()
+        XCTAssertTrue(drawnTitles().contains("Pay rent"), "⌘Z put it back on the Done page")
+
+        // Return edits the title; the field takes the new words and Return saves them.
+        model.selectOnly(bank)
+        model.beginEditingTitle(bank); update()
+        let field = try XCTUnwrap(titleField(in: host), "Return edits a Done title: the row shows its field")
+        field.selectAll(nil)
+        field.insertText("Call the bank again", replacementRange: field.selectedRange())
+        update()
+        let returnKey = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                       windowNumber: window.windowNumber, context: nil, characters: "\r",
+                                                       charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        field.keyDown(with: returnKey)
+        update(0.3)
+
+        XCTAssertNil(model.editingTitleID, "Return closed the editor")
+        XCTAssertEqual(store.listedRecord(withID: bank)?.title, "Call the bank again", "the title is saved")
+        XCTAssertEqual(model.doneLogTasks.first { $0.id == bank }?.title, "Call the bank again", "the Done log's loaded record")
+        XCTAssertTrue(drawnTitles().contains("Call the bank again"),
+                      "the Done page draws the saved title (drawn: \(drawnTitles()))")
+        XCTAssertFalse(drawnTitles().contains("Call the bank"), "and not the old one")
     }
 
     func testARecordCopyFollowsTheModelsRules() throws {

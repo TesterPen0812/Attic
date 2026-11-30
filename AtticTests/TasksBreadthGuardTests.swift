@@ -125,9 +125,8 @@ final class TasksBreadthGuardTests: XCTestCase {
         func assertSpokenMatches(_ id: UUID, _ step: String) {
             let read = spoken(id), built = actions(id)
             print("PR98_AX_READ step=\(step) found=\(!read.isEmpty) names=\(read)")
-            // The host's tree is populated only once something has asked for it: empty when this
-            // test runs alone (run 46407386942), full inside the whole suite (run 46387711058).
-            guard !read.isEmpty else { return }
+            // The tree must be populated here: a check that reads nothing checks nothing.
+            XCTAssertFalse(read.isEmpty, "\(step): the hosted accessibility tree exposes the row")
             XCTAssertTrue(Set(built).isSubset(of: Set(read)), "\(step): the tree offers every action the leaf built (\(built) in \(read))")
             for name in unfinishedOnly {
                 XCTAssertEqual(read.contains(name), built.contains(name), "\(step): the tree and the leaf agree on \(name) (\(read))")
