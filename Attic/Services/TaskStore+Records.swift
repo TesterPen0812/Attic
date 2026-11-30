@@ -109,17 +109,17 @@ extension TaskStore {
     func indexedDoneLogRecordPage(from cursor: DoneLogCursor = DoneLogCursor(), limit: Int,
                                   matching query: String = "", tags: TagPicks = .none) -> DoneLogRecordPage {
         let page = indexedDoneLogPage(from: cursor, limit: limit, matching: query, tags: tags)
-        return DoneLogRecordPage(tasks: records(of: page.tasks), next: page.next, hasMore: page.hasMore, failure: page.failure)
+        return DoneLogRecordPage(tasks: indexedRecords(of: page.tasks), next: page.next, hasMore: page.hasMore, failure: page.failure)
     }
 
     func doneLogRecords(withIDs ids: [UUID]) -> (tasks: [TaskRecord], failure: String?) {
         let read = doneLogTasks(withIDs: ids)
-        return (records(of: read.tasks), read.failure)
+        return (indexedRecords(of: read.tasks), read.failure)
     }
 
     func doneLogFamilyRecords(ofParents parentIDs: [UUID]) -> (families: [UUID: [TaskRecord]], failure: String?) {
         let read = doneLogFamilies(ofParents: parentIDs)
-        return (read.families.mapValues { records(of: $0) }, read.failure)
+        return (read.families.mapValues { indexedRecords(of: $0) }, read.failure)
     }
 
     func doneLogSubtaskRecords(ofParents parentIDs: [UUID]) -> [UUID: [TaskRecord]] {
@@ -127,14 +127,14 @@ extension TaskStore {
     }
 
     func doneLogSubtaskRecords(of parentID: UUID) -> [TaskRecord] {
-        records(of: doneLogSubtasks(of: parentID))
+        indexedRecords(of: doneLogSubtasks(of: parentID))
     }
 
     /// A listed task's subtasks: a shown family's from the records, a Done-log family's from the
     /// log (`readListedSubtasks(of:)`).
     func readListedSubtaskRecords(of parentID: UUID) throws -> [TaskRecord] {
         if record(withID: parentID) != nil { return subtaskRecords(of: parentID) }
-        return records(of: try readListedSubtasks(of: parentID))
+        return indexedRecords(of: try readListedSubtasks(of: parentID))
     }
 
     func deletedFamilyRecords(rootID: UUID) -> (root: TaskRecord, subtasks: [TaskRecord])? {
@@ -142,8 +142,25 @@ extension TaskStore {
         return (TaskRecord(family.root), records(of: family.subtasks))
     }
 
-    /// The records of rows just read. A row the index already holds unchanged reuses its decoded
-    /// attachment list.
+    /// The records of Done log rows just read: the index's own (PR 98 fix round 1). Each of these
+    /// reads returns the shown replica of each id (`canonicalReplicas`), the one the index holds a
+    /// record of whenever it is listed, and the index is brought up to date at every save and
+    /// reload before anyone is told (`loggedRecordMismatches` checks it), so the row's record is
+    /// already built. A record is built from the row only when the index has none for its id: a
+    /// deleted subtask of a logged family (`readDoneLogSubtasks` keeps deleted children). Any
+    /// other build means the index lacks a listed task; `rowRecordsBuilt` counts every build.
+    private func indexedRecords(of tasks: [TaskItem]) -> [TaskRecord] {
+        tasks.map { task in
+            if let record = recordIndex.listedRecord(withID: task.id) { return record }
+            #if DEBUG
+            rowRecordsBuilt += 1
+            #endif
+            return TaskRecord(task)
+        }
+    }
+
+    /// The records of rows just read that the index does not list (Recently Deleted). A row the
+    /// index holds unchanged reuses its decoded attachment list.
     private func records(of tasks: [TaskItem]) -> [TaskRecord] {
         #if DEBUG
         rowRecordsBuilt += tasks.count
