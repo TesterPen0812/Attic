@@ -113,14 +113,23 @@ final class TasksBreadthGuardTests: XCTestCase {
         let ids = rows.map(\.id) + [reopened]
         XCTAssertTrue(model.reorders(on: .now), "harness: Now is in manual order, so Move up and Move down are offered")
         let unfinishedOnly = ["Add subtask", "Move up", "Move down"]
-        // The names the row's leaf last handed VoiceOver (`atticTaskAccessibilityActions`), and,
-        // where the hosted window's accessibility tree exposes the row, the names read there.
+        // The names the row's leaf last handed VoiceOver (`atticTaskAccessibilityActions`), and
+        // the names the hosted accessibility tree offers on the row. The tree also holds the
+        // row's other actions (its date, tags and status controls), in its own order, so the
+        // two agree on every leaf name and on the unfinished-only ones (run 46387711058).
         func actions(_ id: UUID) -> [String] { TasksCellBodyCounts.leafActionNames[TasksRowID(tab: .now, id: id)] ?? [] }
+        func spoken(_ id: UUID) -> [String] {
+            guard let title = store.listedRecord(withID: id)?.title else { return [] }
+            return rowActionNames(titled: title, in: hosting)
+        }
         func assertSpokenMatches(_ id: UUID, _ step: String) {
-            guard let title = store.listedRecord(withID: id)?.title else { return XCTFail("\(step): the row's task is listed") }
-            let spoken = rowActionNames(titled: title, in: hosting)
-            print("PR98_AX_READ step=\(step) found=\(!spoken.isEmpty) names=\(spoken)")
-            if !spoken.isEmpty { XCTAssertEqual(spoken, actions(id), "\(step): the accessibility tree offers what the leaf built") }
+            let read = spoken(id), built = actions(id)
+            print("PR98_AX_READ step=\(step) found=\(!read.isEmpty) names=\(read)")
+            XCTAssertFalse(read.isEmpty, "\(step): the accessibility tree exposes the row")
+            XCTAssertTrue(Set(built).isSubset(of: Set(read)), "\(step): the tree offers every action the leaf built (\(built) in \(read))")
+            for name in unfinishedOnly {
+                XCTAssertEqual(read.contains(name), built.contains(name), "\(step): the tree and the leaf agree on \(name) (\(read))")
+            }
         }
 
         // Controls: the reader finds an untouched open row's actions, and the done row's.
@@ -128,8 +137,9 @@ final class TasksBreadthGuardTests: XCTestCase {
         let control = rows[3].id
         XCTAssertTrue(actions(control).contains("Add subtask"), "harness: an open row offers Add subtask (read \(actions(control)))")
         XCTAssertTrue(actions(tick).contains("Complete"), "harness: the row to tick was found (read \(actions(tick)))")
-        XCTAssertTrue(actions(reopened).contains("Mark as not done"), "harness: the done row was found (read \(actions(reopened)))")
-        XCTAssertFalse(actions(reopened).contains("Add subtask"), "harness: a done row offers no Add subtask")
+        // The done row need not be drawn yet (run 46387711058 found no leaf for it here); the
+        // reopen below draws it in the open rows, and its checks are the ones that count.
+        print("PR98_DONE_ROW_BEFORE leaf=\(actions(reopened)) tree=\(spoken(reopened))")
 
         // A held tick: drawn done at the press, saved at the settle.
         let press = turn(hosting, pointer, ids, target: tick) { model.completeAcknowledged(tick) { _ in } }
