@@ -148,3 +148,9 @@ extension TaskStore {
         tasks.map { TaskRecord($0, replacing: recordIndex.listedRecord(withID: $0.id)) }
     }
 }
+
+// The page's own rules take records. These take a task and ask the same rule of its record, for
+// callers outside the pages (the tests' oracles among them) that hold a task.
+extension TasksViewOptions {
+    @MainActor func includes(_ task: TaskItem, today: DueDay) -> Bool { includes(TaskRecord(task), today: today) }
+}
