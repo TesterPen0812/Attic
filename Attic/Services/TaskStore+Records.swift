@@ -149,8 +149,16 @@ extension TaskStore {
     }
 }
 
-// The page's own rules take records. These take a task and ask the same rule of its record, for
-// callers outside the pages (the tests' oracles among them) that hold a task.
+#if DEBUG
+// Test seams: the page's own rules take records. These take a task and ask the same rule of its
+// record, for the tests' oracles, which hold tasks.
 extension TasksViewOptions {
-    @MainActor func includes(_ task: TaskItem, today: DueDay) -> Bool { includes(TaskRecord(task), today: today) }
+    func includes(_ task: TaskItem, today: DueDay) -> Bool { includes(TaskRecord(task), today: today) }
 }
+extension TasksPageModel {
+    func doneMetadata(for task: TaskItem) -> String? { doneMetadata(for: TaskRecord(task)) }
+    func quickLookSubtasks(of id: UUID, _ subtasks: [TaskItem]) -> [TaskRecord] {
+        quickLookSubtasks(of: id, subtasks.map { TaskRecord($0) })
+    }
+}
+#endif
