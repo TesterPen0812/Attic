@@ -230,13 +230,19 @@ final class TaskRecordIndex {
     private var structureCache: Structure?
 
     #if DEBUG
-    /// Whole-structure builds (each reads every shown record once).
+    /// Whole-structure builds, and the records they read (each build reads every shown one).
+    /// `TaskStore` adds these to its own counts of the model index (`familyIndexRebuilds`…),
+    /// so a guard on an edit's cost holds whichever of the two a caller reads.
     private(set) var structureBuilds = 0
-    /// Scope snapshots built from the roots (each sorts a scope's sections).
+    private(set) var structureRowsBuilt = 0
+    /// Scope snapshots built from the roots, and the roots they read.
     private(set) var snapshotBuilds = 0
+    private(set) var snapshotRootsRead = 0
     /// Records brought up to date, one per changed task (a full reload counts every one).
     private(set) var recordsBuilt = 0
-    func resetCounts() { structureBuilds = 0; snapshotBuilds = 0; recordsBuilt = 0 }
+    func resetStructureBuilds() { structureBuilds = 0 }
+    func resetSnapshotRootsRead() { snapshotRootsRead = 0 }
+    func resetRecordsBuilt() { recordsBuilt = 0 }
     #endif
 
     // MARK: Writing (the store only)
@@ -336,6 +342,7 @@ final class TaskRecordIndex {
         if let structureCache { return structureCache }
         #if DEBUG
         structureBuilds += 1
+        structureRowsBuilt += shown.count
         #endif
         let built = Structure()
         for (id, record) in shown {
@@ -383,6 +390,7 @@ final class TaskRecordIndex {
         if let cached = structure.snapshots[scope] { return cached }
         #if DEBUG
         snapshotBuilds += 1
+        snapshotRootsRead += structure.rootIDs.count
         #endif
         var byStatus: [TaskStatus: [TaskRecord]] = [:]
         for id in structure.rootIDs {

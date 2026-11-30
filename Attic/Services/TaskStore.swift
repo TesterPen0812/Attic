@@ -455,7 +455,9 @@ final class TaskStore: ObservableObject {
 #endif
     private var snapshotCache: [TaskScope: (revision: UInt64, snapshot: TaskScopeSnapshot)] = [:]
     #if DEBUG
-    private(set) var scopeSnapshotBuildCount = 0
+    private var modelScopeSnapshotBuilds = 0
+    /// Scope snapshots built, on models or on records: whoever asked, each build walks a scope.
+    var scopeSnapshotBuildCount: Int { modelScopeSnapshotBuilds + recordIndex.snapshotBuilds }
     #endif
     /// Family relationships indexed once per revision (see `familyIndex`).
     private var familyIndexCache: FamilyIndex?
@@ -689,8 +691,8 @@ final class TaskStore: ObservableObject {
             return familyIndexCache
         }
         #if DEBUG
-        familyIndexRebuilds += 1
-        familyIndexRowsBuilt += tasks.count
+        modelFamilyIndexRebuilds += 1
+        modelFamilyIndexRowsBuilt += tasks.count
         #endif
         var byID: [UUID: TaskItem] = [:]
         var positions: [UUID: Int] = [:], parents: [UUID: UUID] = [:]
@@ -4207,9 +4209,11 @@ final class TaskStore: ObservableObject {
 
     private var doneTodayCache: (revision: UInt64, tasks: [TaskItem])?
     #if DEBUG
-    private(set) var snapshotRootKeyBuilds = 0
+    private var modelSnapshotRootKeyBuilds = 0
+    /// Roots read to build scope snapshots, on models or on records.
+    var snapshotRootKeyBuilds: Int { modelSnapshotRootKeyBuilds + recordIndex.snapshotRootsRead }
 
-    func resetSnapshotRootKeyBuilds() { snapshotRootKeyBuilds = 0 }
+    func resetSnapshotRootKeyBuilds() { modelSnapshotRootKeyBuilds = 0; recordIndex.resetSnapshotRootsRead() }
     #endif
 
     /// Done needs only its unlogged finished roots. Building every Now/Later
@@ -4245,7 +4249,7 @@ final class TaskStore: ObservableObject {
         }
 
         #if DEBUG
-        scopeSnapshotBuildCount += 1
+        modelScopeSnapshotBuilds += 1
         #endif
 
         // The index already classified roots, so sections read only root
@@ -4253,7 +4257,7 @@ final class TaskStore: ObservableObject {
         var keysByStatus: [String: [SectionSortKey]] = [:]
         for task in familyIndex.roots {
             #if DEBUG
-            snapshotRootKeyBuilds += 1
+            modelSnapshotRootKeyBuilds += 1
             #endif
             let key = SectionSortKey(task)
             keysByStatus[key.statusRaw, default: []].append(key)
@@ -4651,11 +4655,14 @@ final class TaskStore: ObservableObject {
     func resetFullTaskReloadCount() { fullTaskReloadCount = 0 }
 
     /// Full family-index rebuilds (the O(n) branch of `familyIndex`).
-    private(set) var familyIndexRebuilds = 0
+    private var modelFamilyIndexRebuilds = 0
+    private var modelFamilyIndexRowsBuilt = 0
+    /// Whole family structures built, the model index's and the records' alike.
+    var familyIndexRebuilds: Int { modelFamilyIndexRebuilds + recordIndex.structureBuilds }
     /// Task rows those rebuilds read: each one reads every visible task.
-    private(set) var familyIndexRowsBuilt = 0
+    var familyIndexRowsBuilt: Int { modelFamilyIndexRowsBuilt + recordIndex.structureRowsBuilt }
 
-    func resetFamilyIndexRebuilds() { familyIndexRebuilds = 0 }
+    func resetFamilyIndexRebuilds() { modelFamilyIndexRebuilds = 0; recordIndex.resetStructureBuilds() }
     #endif
 
     /// Plain saves can materialize a different instance of a physical row.
