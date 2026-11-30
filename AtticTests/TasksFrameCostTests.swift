@@ -436,3 +436,74 @@ final class FrameCostHost {
         return frames
     }
 }
+
+/// Scratch only (PR 98 swipe-follow round): what each follow frame of a Now-to-Later swipe runs,
+/// by count, with the same code on the trunk and the head, at three store sizes.
+@MainActor
+final class SwipeFollowCountProbeTests: XCTestCase {
+    func testSwipeFollowFrameCounts() throws {
+        guard ProcessInfo.processInfo.environment["ATTIC_KEY_WINDOW_TESTS"] == "1" else {
+            throw XCTSkip("Hosted timing requires ATTIC_KEY_WINDOW_TESTS=1")
+        }
+        for (label, count) in [("scale", nil), ("n83", 83), ("n446", 446)] as [(String, Int?)] {
+            let host = try FrameCostHost(taskCount: count)
+            defer { host.close() }
+            if count != nil {
+                // A third of the tasks in Later, as an everyday store has.
+                for (index, row) in host.model.rows(for: .now).enumerated() where index % 3 == 2 {
+                    let task = try XCTUnwrap(host.store.task(withID: row.id))
+                    XCTAssertTrue(host.store.setStatus(.backlog, for: task))
+                }
+                host.spin(0.6)
+            }
+            host.place(.now)
+            _ = host.swipe(from: .now, steps: 40, dx: -9)
+            host.place(.now)
+            var time: TimeInterval = 1_000_000
+            func send(_ phase: TasksPagerSwipe.Sample.Phase, dx: CGFloat = 0) {
+                time += 1.0 / 120
+                _ = host.model.pagerScrolled(.init(phase: phase, dx: dx, time: time), allowed: true)
+            }
+            func counts() -> [Int] {
+                [TasksPageRenderProbe.bodyRuns, TasksPageRenderProbe.listBodyRuns, TasksPage.tabsEvaluations,
+                 TasksCellBodyCounts.passes.values.reduce(0, +), TasksCellBodyCounts.leaves.values.reduce(0, +),
+                 TasksCellBodyCounts.evaluations.values.reduce(0, +), AtticTaskRow.evaluations.values.reduce(0, +),
+                 host.model.pageTokenBuildCount, host.model.rowsCacheMissCount.values.reduce(0, +),
+                 host.model.rowProjectionBuildCount, host.model.selectionRunRebuildCount,
+                 host.layoutPasses, host.store.familyIndexRebuilds]
+            }
+            let names = ["pageBody", "listBody", "tabs", "cellPass", "leaf", "wrapper", "rowLeafBody", "pageToken",
+                         "rowsMiss", "projection", "runs", "layout", "familyIndex"]
+            TasksCellBodyCounts.reset()
+            TasksCellBodyCounts.records = true
+            defer { TasksCellBodyCounts.records = false; TasksCellBodyCounts.reset() }
+            _ = host.frame { send(.began) }
+            _ = host.frame { send(.changed, dx: -9) }
+            var totals = Array(repeating: 0, count: names.count)
+            var phases: [[Double]] = []
+            var frames: [Double] = []
+            let steps = 39
+            for _ in 0..<steps {
+                let before = counts()
+                let phase = host.framePhases { send(.changed, dx: -9) }
+                let ms = phase.reduce(0, +)
+                let after = counts()
+                for index in names.indices { totals[index] += after[index] - before[index] }
+                phases.append(phase)
+                frames.append(ms)
+            }
+            _ = host.frame { send(.ended) }
+            host.spin(0.8)
+            let perFrame = zip(names, totals).map { "\($0)=\(String(format: "%.2f", Double($1) / Double(steps)))" }
+            let sorted = frames.sorted()
+            let phaseMedians = (0..<5).map { part -> String in
+                let values = phases.map { $0.count > part ? $0[part] : 0 }.sorted()
+                return String(format: "%.2f", values[values.count / 2])
+            }
+            print("PR98_SWIPE_COUNT seed=\(label) rows_now=\(host.model.rows(for: .now).count) rows_later=\(host.model.rows(for: .backlog).count) "
+                  + perFrame.joined(separator: " ")
+                  + String(format: " follow_median_ms=%.2f follow_worst_ms=%.2f", sorted[sorted.count / 2], sorted.last ?? 0)
+                  + " phases(change/runloop/layout/display/commit)=" + phaseMedians.joined(separator: "/"))
+        }
+    }
+}
