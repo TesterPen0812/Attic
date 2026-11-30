@@ -259,7 +259,7 @@ enum CalendarAgendaCommands {
             _ = task.status == .done ? AtticSounds.play(.undone, after: library.reopenTasks([id], in: history))
                 : AtticSounds.play(.done, after: library.completeTask(id, in: history))
         } else {
-            _ = store.setStatus(task.status == .done ? .todo : .done, for: task)
+            _ = store.setStatus(task.status == .done ? .todo : .done, forID: id)
         }
     }
 
@@ -269,6 +269,6 @@ enum CalendarAgendaCommands {
         guard !trimmed.isEmpty, let task = store.record(withID: id) else { return false }
         guard trimmed != task.title else { return true }
         if let library = store.commandLibrary { return library.updateTask(id, title: trimmed, in: history).isApplied }
-        return store.rename(task, to: trimmed)
+        return store.rename(id: id, to: trimmed)
     }
 }
