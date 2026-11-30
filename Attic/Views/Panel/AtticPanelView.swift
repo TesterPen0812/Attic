@@ -738,6 +738,7 @@ struct AtticPanelView: View {
             .onChange(of: uiState.revealCount) { _, _ in sharedChrome.tagBar.close() }
             .onChange(of: uiState.hideCount) { _, _ in sharedChrome.tagBar.close() }
             .onChange(of: uiState.selectedSection) { _, _ in
+                LadderProbe.sectionChanged()
                 // Gone whole, at once: never folding over the sliding pages.
                 composerState.model?.close(atOnce: true)
                 // Another page's bar starts collapsed too.
