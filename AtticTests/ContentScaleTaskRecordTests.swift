@@ -354,8 +354,13 @@ final class ContentScaleTaskRecordTests: XCTestCase {
         let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host
         defer { window.close() }
-        func update(_ seconds: TimeInterval = 0.1) {
-            RunLoop.current.run(until: Date().addingTimeInterval(seconds)); host.layoutSubtreeIfNeeded()
+        // The main queue drains (an expectation, no fixed wait): queued row-state syncs and
+        // the page's updates run, then the host lays out.
+        func update() {
+            let drained = expectation(description: "main queue drained")
+            DispatchQueue.main.async { drained.fulfill() }
+            wait(for: [drained], timeout: 5)
+            host.layoutSubtreeIfNeeded()
         }
         func titleField(in view: NSView) -> AtticTokenTextView? {
             if let field = view as? AtticTokenTextView, field.accessibilityIdentifier() == "AtticTitleField" { return field }
@@ -364,7 +369,7 @@ final class ContentScaleTaskRecordTests: XCTestCase {
         }
         func drawnTitles() -> [String] { model.doneDays().flatMap { $0.rows.map(\.model.title) } }
         update()
-        model.select(tab: .done); update(0.4)
+        model.select(tab: .done); update()
         model.loadDoneLogIfNeeded(); update()
         func logged(_ title: String) -> UUID? { model.doneLogTasks.first { $0.title == title }?.id }
         let payRent = try XCTUnwrap(logged("Pay rent"), "harness: the seed's Done log")
@@ -380,6 +385,7 @@ final class ContentScaleTaskRecordTests: XCTestCase {
         // Return edits the title; the field takes the new words and Return saves them.
         model.selectOnly(bank)
         model.beginEditingTitle(bank); update()
+        waitForTestOperation("the Done row's title field") { host.layoutSubtreeIfNeeded(); return titleField(in: host) != nil }
         let field = try XCTUnwrap(titleField(in: host), "Return edits a Done title: the row shows its field")
         field.selectAll(nil)
         field.insertText("Call the bank again", replacementRange: field.selectedRange())
@@ -388,7 +394,9 @@ final class ContentScaleTaskRecordTests: XCTestCase {
                                                        windowNumber: window.windowNumber, context: nil, characters: "\r",
                                                        charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
         field.keyDown(with: returnKey)
-        update(0.3)
+        // The page's commit is acknowledged first and saved about 20 ms later.
+        waitForTestOperation("the acknowledged rename's save") { store.listedRecord(withID: bank)?.title != "Call the bank" }
+        update()
 
         XCTAssertNil(model.editingTitleID, "Return closed the editor")
         XCTAssertEqual(store.listedRecord(withID: bank)?.title, "Call the bank again", "the title is saved")
