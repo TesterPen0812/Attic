@@ -3267,6 +3267,9 @@ final class TaskStore: ObservableObject {
     var doneFamilyBatchReadFailures = 0
     /// Rows returned by Done log reads (`readDoneLog`), for the count guards.
     private(set) var doneLogRowsReadCount = 0
+    /// Records built from rows a Done log or Recently Deleted read returned
+    /// (TaskStore+Records.swift), for the count guards.
+    var rowRecordsBuilt = 0
     #endif
 
     /// The subtasks of several Done log tasks, read together (one page's

@@ -244,6 +244,61 @@ final class ContentScaleTaskRecordTests: XCTestCase {
     }
 
     /// A row shown ahead of its save is a changed copy of a record, with the model's own rules.
+    /// PR 98 fix round 1: the Done page's reads take the records the index already holds (every
+    /// listed task has one, kept in step at each publish: `loggedRecordMismatches`). A Done
+    /// keystroke, a page, a family and a subtask read build no record for an indexed task, and
+    /// what they return equals a record built from a fresh read, after a rename too.
+    func testDoneReadsBuildNoRecordForATaskTheIndexAlreadyHolds() throws {
+        let clock = Clock()
+        let store = try makeStore(clock: clock)
+        var parents: [UUID] = []
+        for index in 0..<30 { parents.append(try create(store, "Finished task \(index)")) }
+        let family = parents[0]
+        let children = [try create(store, "Logged child A", parent: family), try create(store, "Logged child B", parent: family)]
+        for id in children + parents { XCTAssertTrue(store.setStatus(.done, forID: id), "harness: finished \(id)") }
+        clock.value = clock.value.addingTimeInterval(3 * 24 * 60 * 60)
+        XCTAssertGreaterThan(store.moveCompletedToDoneLog(before: clock.value), 0, "harness: the cleanup logged the finished tasks")
+        let renamed = parents[5]
+        XCTAssertTrue(store.updateListed([renamed], title: "Renamed finished"), "harness: renamed a logged task")
+        try assertInStep(store, "done reads")
+        for id in children + parents {
+            XCTAssertNotNil(store.recordIndex.logged[id], "harness: every finished task is indexed in the Done log")
+        }
+
+        let model = TasksPageModel(library: AtticLibrary(tasks: store))
+        model.select(tab: .done)
+        model.loadDoneLogIfNeeded()
+        _ = model.doneDays()
+        store.rowRecordsBuilt = 0
+        for query in ["F", "Fi", "Finished", "Renamed", "Logged", "zzzz-no-hit", ""] {
+            model.doneSearch = query
+            model.loadDoneLogIfNeeded()
+            _ = model.doneDays()
+            _ = model.doneSearchCount()
+            XCTAssertEqual(store.rowRecordsBuilt, 0, "query \"\(query)\": records built for tasks the index holds")
+            let shown = model.doneLogTasks
+            let fresh = Dictionary(uniqueKeysWithValues: store.doneLogTasks(withIDs: shown.map(\.id)).tasks.map { ($0.id, TaskRecord($0)) })
+            for record in shown {
+                XCTAssertEqual(record, fresh[record.id], "query \"\(query)\": the page's record equals a fresh read's")
+            }
+            if query == "Finished" { XCTAssertGreaterThan(shown.count, 20, "harness: the query found the logged tasks") }
+            if query == "Renamed" { XCTAssertEqual(shown.map(\.title), ["Renamed finished"], "the renamed task is found by its new title") }
+            store.rowRecordsBuilt = 0
+        }
+
+        let page = store.indexedDoneLogRecordPage(limit: 40)
+        XCTAssertGreaterThan(page.tasks.count, 20, "harness: the page read the log")
+        let familyRead = store.doneLogFamilyRecords(ofParents: page.tasks.map(\.id))
+        XCTAssertEqual(Set(familyRead.families[family]?.map(\.id) ?? []), Set(children), "the logged family")
+        XCTAssertEqual(Set(store.doneLogSubtaskRecords(of: family).map(\.id)), Set(children), "the logged subtasks")
+        XCTAssertEqual(Set(try store.readListedSubtaskRecords(of: family).map(\.id)), Set(children), "the listed subtasks")
+        XCTAssertEqual(store.doneLogRecords(withIDs: [renamed]).tasks.map(\.title), ["Renamed finished"])
+        XCTAssertEqual(store.rowRecordsBuilt, 0, "the page, family and subtask reads built records for indexed tasks")
+        for child in familyRead.families[family] ?? [] {
+            XCTAssertEqual(child, store.recordIndex.logged[child.id], "a family's record is the indexed one")
+        }
+    }
+
     func testARecordCopyFollowsTheModelsRules() throws {
         let store = try makeStore()
         let id = try create(store, "Dated")

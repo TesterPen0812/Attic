@@ -145,7 +145,10 @@ extension TaskStore {
     /// The records of rows just read. A row the index already holds unchanged reuses its decoded
     /// attachment list.
     private func records(of tasks: [TaskItem]) -> [TaskRecord] {
-        tasks.map { TaskRecord($0, replacing: recordIndex.listedRecord(withID: $0.id)) }
+        #if DEBUG
+        rowRecordsBuilt += tasks.count
+        #endif
+        return tasks.map { TaskRecord($0, replacing: recordIndex.listedRecord(withID: $0.id)) }
     }
 }
 
