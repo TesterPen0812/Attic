@@ -98,6 +98,14 @@ final class TasksBreadthGuardTests: XCTestCase {
     /// A leaf that took the status from the store at the press, and does not run at the save,
     /// keeps the old status's actions until something else redraws it.
     func testARowsVoiceOverActionsFollowTheSavedStatusAfterAHeldTickAndAReopen() throws {
+        // The hosted tree is built only once an assistive client is present: empty when this test
+        // ran alone (run 46407386942), full inside the whole suite (run 46387711058). Ask for it as
+        // VoiceOver does, so the tree is full however the test is run, and every read below must
+        // find the row (PR 98 fix round 2).
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        let previous = NSApp.accessibilityAttributeValue(enhanced)
+        NSApp.accessibilitySetValue(true, forAttribute: enhanced)
+        defer { NSApp.accessibilitySetValue(previous, forAttribute: enhanced) }
         let store = try makeStore(open: 4)
         let finished = try XCTUnwrap(store.create(title: "Finished task"))
         XCTAssertTrue(store.setStatus(.done, for: finished))
