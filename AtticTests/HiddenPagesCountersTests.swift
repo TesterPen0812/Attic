@@ -3255,20 +3255,12 @@ extension HiddenPagesCountersTests {
     /// settled, each page's host is out of the window and alive in its
     /// container. The switch puts the same host back in the update that
     /// draws it, filling its slot, and Notes arrives built: no row of its
-    /// library runs. The hosts go with the panel.
+    /// library runs. (Its lifetime past a dock-back: `PanelPullOutTests`.)
     func testPD1AHiddenPageLeavesTheWindowAndIsBackBuiltInTheUpdateThatDrawsIt() throws {
         let pages = [PanelPage.notes, .calendar, .canvas]
-        final class Weak { weak var host: KeptContentHostingView? }
-        let kept = pages.map { _ in Weak() }
-        let tabHost = Weak()
         try withRig { rig in
             let hosts = pageHosts(pages, rig)
-            func all(_ view: NSView) -> [KeptContentHostingView] {
-                ((view as? KeptContentHostingView).map { [$0] } ?? []) + view.subviews.flatMap(all)
-            }
-            tabHost.host = all(rig.content).first { host in !pages.contains { PanelPageKeyboard.membership(of: host) == .page($0) } }
-            for (index, page) in pages.enumerated() {
-                kept[index].host = hosts[page]
+            for page in pages {
                 let host = hosts[page]
                 assertLeftTheWindow(page, host, "PD1")
                 let container = host?.superview
@@ -3298,13 +3290,6 @@ extension HiddenPagesCountersTests {
                 show(.tasks, rig)
                 assertLeftTheWindow(page, host, "PD1 again")
             }
-        }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
-        // A page host out of the window lives no longer than a Tasks tab
-        // host, which never leaves it (this rig may keep both a while).
-        print("PD1 lifetime tabHost=\(tabHost.host != nil) pages=\(kept.map { $0.host != nil })")
-        for (index, page) in pages.enumerated() where tabHost.host == nil {
-            XCTAssertNil(kept[index].host, "PD1 \(page): a page host out of the window outlived the panel's tab hosts")
         }
     }
 
