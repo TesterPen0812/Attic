@@ -1416,7 +1416,7 @@ final class AtticPanelContentContainer: NSView {
     /// surface on `corner`'s side, with the window's clear margin.
     func placeIslandStandIn(corner: ScreenCorner, spot: PanelIslandSpot) {
         islandSpot = spot
-        guard let view = islandStandIn else { return }
+        guard !Ladder.noShell, let view = islandStandIn else { return }
         let capsule = PanelIslandLayout.islandFrame(panelFrame: hostingView.frame, corner: corner, spot: spot)
         let frame = capsule.insetBy(dx: -PanelIslandLayout.windowMargin, dy: -PanelIslandLayout.windowMargin)
         if view.frame != frame { view.frame = frame }
@@ -2229,6 +2229,7 @@ final class AtticPanelHostingView: NSHostingView<AtticPanelView> {
     /// made and dismantled here): overlay hierarchy changes from it wait
     /// for the next turn (`AtticOverlayHierarchy`, P1-01 hypothesis).
     override func layout() {
+        LadderCount.add(.hostLayout)
         #if DEBUG
         Self.layoutPasses += 1
         #endif

@@ -252,7 +252,7 @@ struct AtticRaisedMaterialModifier: ViewModifier {
             // Inside the glass: a glass container draws its members
             // itself and ignores an opacity set on them from outside.
             .opacity(away ? 0 : 1)
-            .glassEffect(glass, in: shape)
+            .ladderGlass(glass, in: shape, off: Ladder.noBars)
             .overlay {
                 if edgeLight, !design.increaseContrast,
                    let light = AtticGlassModel.edgeLight(dark: design.mode == .dark, surface: design.effectiveSurface) {
@@ -581,7 +581,7 @@ struct AtticControlGroup<Content: View>: View {
     @Environment(\.atticCapture) private var capture
 
     var body: some View {
-        if capture == nil, design.effectiveControls == .liquidGlass {
+        if capture == nil, design.effectiveControls == .liquidGlass, !Ladder.noBars {
             GlassEffectContainer(spacing: spacing) { content }
         } else {
             content
@@ -869,7 +869,7 @@ struct AtticSurfaceBackground<S: Shape>: View {
                 underlay
                 // "Brighten glass over dark backgrounds" (owner, 2026-11-11):
                 // Light Glass and Frosted only; never Settings' chrome.
-                if !isChrome {
+                if !isChrome, !Ladder.noPanelGlass {
                     AtticGlassLift(shape: shape, strength: model.glassLift(enabled: design.brightenGlass),
                                    leavesControlBands: liftLeavesControlBands)
                 }
@@ -928,6 +928,8 @@ struct AtticSurfaceBackground<S: Shape>: View {
         } else if isChrome {
             AtticVisualEffect(material: .sidebar)
                 .clipShape(shape)
+        } else if Ladder.noPanelGlass {
+            shape.fill(Color(nsColor: .windowBackgroundColor))
         } else if model.kind == .glass {
             Group {
                 if let nativeGlassSizeSource {
@@ -1242,5 +1244,12 @@ struct AtticEdgeVeil: View {
         .frame(height: height)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+extension View {
+    /// SCRATCH (speed ladder R2): the glass, or a plain fill in its place.
+    @ViewBuilder func ladderGlass<S: Shape>(_ glass: Glass, in shape: S, off: Bool) -> some View {
+        if off { self.background(shape.fill(Color(nsColor: .windowBackgroundColor))) } else { self.glassEffect(glass, in: shape) }
     }
 }

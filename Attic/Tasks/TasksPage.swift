@@ -206,6 +206,7 @@ struct TasksPage: View {
     /// of the height flexes.
 
     var body: some View {
+        let _ = LadderCount.add(.pTasks)
         #if DEBUG
         let _ = TasksPageRenderProbe.rendered(model.tab)
         let _ = TasksPageRenderProbe.readHeld(model, list: false)

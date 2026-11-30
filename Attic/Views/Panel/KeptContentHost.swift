@@ -286,6 +286,7 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
     /// for the next turn (HB-03). The root's pass is not on the stack when
     /// this host lays out alone.
     override func layout() {
+        LadderCount.add(.keptLayout)
         #if DEBUG
         KeptContentHostCounts.layout(interactive: isInteractive, host: self)
         #endif
@@ -524,6 +525,7 @@ struct KeptContentHost<Content: View>: NSViewRepresentable {
     func updateNSView(_ container: KeptContentContainer, context: Context) {
         guard let host = container.host else { return }
         let coordinator = context.coordinator
+        LadderCount.add(.keptUpdate)
         #if DEBUG
         KeptContentHostCounts.update(drawn: drawn, host: host)
         #endif

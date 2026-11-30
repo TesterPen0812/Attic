@@ -401,6 +401,14 @@ struct PanelTopRow<Leading: View, Switch: View, Search: View>: View {
     @Environment(\.panelPageTravel) private var travel
 
     var body: some View {
+        if Ladder.noShell {
+            Color.clear.frame(height: PanelTopRowLayout.control)
+        } else {
+            ladderBody
+        }
+    }
+
+    @ViewBuilder private var ladderBody: some View {
         let control = PanelTopRowLayout.control
         let gap = PanelTopRowLayout.gap
         ZStack(alignment: .trailing) {

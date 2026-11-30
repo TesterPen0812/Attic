@@ -158,7 +158,7 @@ struct AtticEdgeBlurBackdrop: View {
         let alignment: Alignment = edge == .top ? .top : .bottom
         ZStack(alignment: alignment) {
             if Self.blurs(design) {
-                if Self.blursEdge(edge) { AtticVariableBlur(radius: CGFloat(lab.radius), edge: edge) }
+                if !Ladder.noBlur, Self.blursEdge(edge) { AtticVariableBlur(radius: CGFloat(lab.radius), edge: edge) }
             } else if Self.drawsSolidSurface(design) {
                 solidSurface(height: height)
             }

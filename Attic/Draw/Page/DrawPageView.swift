@@ -36,6 +36,7 @@ struct DrawPageHost: View {
     }
 
     var body: some View {
+        let _ = LadderCount.add(.pDraw)
         #if DEBUG
         let _ = Self.bodyEvaluations += 1
         #endif
