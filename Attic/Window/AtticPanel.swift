@@ -2238,8 +2238,19 @@ final class AtticPanelHostingView: NSHostingView<AtticPanelView> {
         #if DEBUG
         Self.layoutPasses += 1
         #endif
-        IdleLatencyTrace.span("panel_host_layout") {
-            AtticOverlayHierarchy.layoutPass { super.layout() }
+        LadderCount.rootPass {
+            IdleLatencyTrace.span("panel_host_layout") {
+                AtticOverlayHierarchy.layoutPass { super.layout() }
+            }
+        }
+    }
+
+    /// page-boundary step 0 (scratch): who marks the root for layout (`LadderCount.rootSet`).
+    override var needsLayout: Bool {
+        get { super.needsLayout }
+        set {
+            if newValue { LadderCount.rootSet() }
+            super.needsLayout = newValue
         }
     }
 

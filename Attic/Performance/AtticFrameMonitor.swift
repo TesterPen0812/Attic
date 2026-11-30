@@ -63,7 +63,10 @@ enum Ladder {
     static let onlyShown = cuts.contains("hidden")
     static let noShell = cuts.contains("shell")
     static let floor = cuts.contains("floor")
-    static let known: Set<String> = ["blur", "bars", "panel", "hidden", "shell", "floor"]
+    /// page-boundary step 0 (scratch): after the warm visit, the shown Tasks tab host is moved out of its
+    /// container to a plain AppKit sibling of the root host (`KeptContentHostingView.ladderMoveShownTabHost`).
+    static let sibling = cuts.contains("sibling")
+    static let known: Set<String> = ["blur", "bars", "panel", "hidden", "shell", "floor", "sibling"]
 
     @MainActor static func start() {
         let unknown = cuts.subtracting(known).sorted()
@@ -83,12 +86,53 @@ enum LadderCount {
         case shell, hostLayout, keptLayout, keptUpdate, sizeWrite
         case pTasks, pNotesLib, pNotesEd, pCal, pDraw, taskRow, noteRow
         case mTasks, mNotes, mCalendar, mCanvas
+        // page-boundary step 0: root layout() microseconds and passes by ordinal within a frame or a size write;
+        // kept layout() ran (us, count) or held; kept us nested inside a root layout(); kept needsUpdateConstraints sets;
+        // root needsLayout=true sets by where they were made; the sibling move.
+        case rootUs1, rootUs2, rootUs3, rootN1, rootN2, rootN3
+        case keptRanUs, keptRan, keptHeld, keptNestedUs, keptUC
+        case setC, setK, setR, setO, xMoved
+    }
+    nonisolated(unsafe) static var ordinal = 0
+    nonisolated(unsafe) static var inRoot = 0
+    nonisolated(unsafe) static var inKept = 0
+    nonisolated(unsafe) static var inConstraints = 0
+    /// Times one root layout() and files it under its ordinal within the frame or size write.
+    static func rootPass(_ body: () -> Void) {
+        guard on else { return body() }
+        ordinal += 1
+        let n = min(ordinal, 3)
+        inRoot += 1
+        let t0 = CACurrentMediaTime()
+        body()
+        let us = Int((CACurrentMediaTime() - t0) * 1_000_000)
+        inRoot -= 1
+        add(n == 1 ? .rootUs1 : n == 2 ? .rootUs2 : .rootUs3, us)
+        add(n == 1 ? .rootN1 : n == 2 ? .rootN2 : .rootN3)
+    }
+    /// Times one kept layout() that runs (not held).
+    static func keptPass(_ body: () -> Void) {
+        guard on else { return body() }
+        inKept += 1
+        let t0 = CACurrentMediaTime()
+        body()
+        let us = Int((CACurrentMediaTime() - t0) * 1_000_000)
+        inKept -= 1
+        add(.keptRanUs, us); add(.keptRan)
+        if inRoot > 0 { add(.keptNestedUs, us) }
+    }
+    /// A root needsLayout = true: inside a kept host's needsUpdateConstraints setter (C), inside a kept
+    /// layout() (K), inside the root's own layout() (R), or anywhere else (O: a run-loop block, an event, a timer).
+    static func rootSet() {
+        guard on else { return }
+        add(inConstraints > 0 ? .setC : inKept > 0 ? .setK : inRoot > 0 ? .setR : .setO)
     }
     nonisolated(unsafe) static var c = [Int](repeating: 0, count: Key.allCases.count)
     nonisolated(unsafe) static var dirty = false
     @discardableResult @inline(__always)
     static func add(_ k: Key, _ n: Int = 1) -> Bool {
         guard on else { return true }
+        if k == .sizeWrite { ordinal = 0 }
         c[k.rawValue] += n; dirty = true
         return true
     }
@@ -101,6 +145,7 @@ enum LadderCount {
         }
     }
     static func flush(_ t: CFTimeInterval) {
+        ordinal = 0
         guard on, dirty else { return }
         dirty = false
         var s = String(format: "LDC %.4f", t)
@@ -137,6 +182,9 @@ enum LadderProbe {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { MainActor.assumeIsolated { walk("sw\(n)") } }
     }
     @MainActor static func walk(_ label: String) {
+        if label == "a", Ladder.sibling {
+            FileHandle.standardError.write(Data((KeptContentHostingView.ladderMoveShownTabHost() + "\n").utf8))
+        }
         for w in NSApp.windows where w.isVisible {
             guard let root = w.contentView?.superview ?? w.contentView else { continue }
             var views = 0, blurViews = 0, glassViews = 0

@@ -128,6 +128,17 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
         return true
     }
 
+    /// page-boundary step 0 (scratch): a root mark made inside this setter is filed as route 1 (`LadderCount.rootSet`).
+    override var needsUpdateConstraints: Bool {
+        get { super.needsUpdateConstraints }
+        set {
+            LadderCount.add(.keptUC)
+            LadderCount.inConstraints += 1
+            super.needsUpdateConstraints = newValue
+            LadderCount.inConstraints -= 1
+        }
+    }
+
     override var needsLayout: Bool {
         get { super.needsLayout }
         set {
@@ -306,9 +317,10 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
         // AppKit reached a host that holds (a request it marked itself).
         if holdsLayout, !takesAPassOfTheHide() {
             owesLayout = true
+            LadderCount.add(.keptHeld)
             return
         }
-        AtticOverlayHierarchy.layoutPass { super.layout() }
+        LadderCount.keptPass { AtticOverlayHierarchy.layoutPass { super.layout() } }
         if !isDrawn, !bounds.isEmpty {
             holdsLayout = true
             detachWhenSettled()
@@ -1090,4 +1102,26 @@ final class KeptHostReference {
 extension EnvironmentValues {
     /// The kept host this content is drawn in, if any (HB-09).
     @Entry var keptHost: KeptHostReference?
+}
+
+// MARK: - page-boundary step 0 (scratch, never merged): arm X, the sibling ceiling
+
+extension KeptContentHostingView {
+    /// Moves the shown Tasks tab host out of its container to a plain AppKit sibling of the panel's root
+    /// host, at the same frame in the root's superview. Measurement only: no slide, no z-order care.
+    @MainActor static func ladderMoveShownTabHost() -> String {
+        guard let host = all.allObjects.first(where: { $0.isInteractive && $0.claimsKeyboard && $0.window is AtticPanel }) else {
+            return "LXSIB moved=0 why=no-host"
+        }
+        var view = host.superview
+        while let v = view, !(v is AtticPanelHostingView) { view = v.superview }
+        guard let root = view, let parent = root.superview else { return "LXSIB moved=0 why=no-root" }
+        let frame = host.convert(host.bounds, to: parent)
+        host.removeFromSuperview()
+        host.autoresizingMask = []
+        host.frame = frame
+        parent.addSubview(host, positioned: .above, relativeTo: root)
+        LadderCount.add(.xMoved)
+        return "LXSIB moved=1 frame=\(frame) parent=\(type(of: parent)) siblings=\(parent.subviews.count)"
+    }
 }
