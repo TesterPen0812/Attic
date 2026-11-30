@@ -590,7 +590,7 @@ enum KeptPageParkForm: String {
 }
 
 extension KeptContentDetachment {
-    static var form: KeptPageParkForm = .detach
+    static var form: KeptPageParkForm = .parkingWindow
 }
 
 /// A window's content view that offers hidden pages a parking place
