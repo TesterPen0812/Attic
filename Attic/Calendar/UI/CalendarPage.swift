@@ -84,6 +84,7 @@ struct CalendarPage: View {
     #endif
 
     var body: some View {
+        let _ = LadderCount.add(.pCal)
         #if DEBUG
         let _ = Self.bodyEvaluations += 1
         #endif

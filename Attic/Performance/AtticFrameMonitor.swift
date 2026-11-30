@@ -1,5 +1,6 @@
 import AppKit
 import QuartzCore
+import SwiftUI
 
 #if DEBUG || ATTIC_MEASURE
 /// Preview and measure builds only (round 11): with `ATTIC_FRAME_MONITOR=1` a display
@@ -35,6 +36,152 @@ final class AtticFrameMonitor: NSObject {
             print(String(format: "ATTIC_FRAME %.4f %.2f", now, (now - last) * 1_000))
         }
         last = now
+        LadderCount.flush(now)
     }
 }
 #endif
+
+// MARK: - Speed ladder (scratch, 30 Nov; branch scratch/speed-ladder-*, never merged)
+
+/// SCRATCH measurement switches for the speed budget ladder. Every cut is a
+/// launch-environment knob, `ATTIC_LADDER=<comma list>`, read once and stamped
+/// to standard error at launch (`LADDER ...`). With nothing set, every cut is
+/// off and the app is the app as built.
+///   blur    the top-edge variable blur draws nothing (no blur view, no backdrop layer)
+///   bars    every bar and control glass (raised material, control glass, glass containers) drawn as a plain fill
+///   panel   the panel's own glass surface (and its lift) drawn as a plain fill
+///   hidden  only the shown page is mounted (no page kept built behind it)
+///   shell   shell furniture off: header, page top rows, island windows, bottom bar, composer, agent chat, notices
+///   floor   the shown page is replaced by an empty view (a flat per-page fill)
+/// `ATTIC_LADDER_COUNT=1` prints cumulative work counters beside the frame monitor's frames (`LDC ...`).
+enum Ladder {
+    static let cuts: Set<String> = Set((ProcessInfo.processInfo.environment["ATTIC_LADDER"] ?? "")
+        .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+    static let noBlur = cuts.contains("blur")
+    static let noBars = cuts.contains("bars")
+    static let noPanelGlass = cuts.contains("panel")
+    static let onlyShown = cuts.contains("hidden")
+    static let noShell = cuts.contains("shell")
+    static let floor = cuts.contains("floor")
+    static let known: Set<String> = ["blur", "bars", "panel", "hidden", "shell", "floor"]
+
+    @MainActor static func start() {
+        let unknown = cuts.subtracting(known).sorted()
+        let line = "LADDER cuts=[\(cuts.sorted().joined(separator: ","))] blur=\(noBlur ? "off" : "on") bars=\(noBars ? "off" : "on")"
+            + " panel=\(noPanelGlass ? "off" : "on") hidden=\(onlyShown ? "off" : "on") shell=\(noShell ? "off" : "on")"
+            + " floor=\(floor ? "on" : "off") count=\(LadderCount.on ? 1 : 0) unknown=[\(unknown.joined(separator: ","))]"
+        FileHandle.standardError.write(Data((line + "\n").utf8))
+        LadderProbe.observe()
+    }
+}
+
+/// Cumulative counters (main thread only), printed as `LDC <t> k=v ...` on a
+/// frame when one changed. Keys starting with `m` are levels (mounted pages).
+enum LadderCount {
+    static let on = ProcessInfo.processInfo.environment["ATTIC_LADDER_COUNT"] == "1"
+    enum Key: Int, CaseIterable {
+        case shell, hostLayout, keptLayout, keptUpdate, sizeWrite
+        case pTasks, pNotesLib, pNotesEd, pCal, pDraw, taskRow, noteRow
+        case mTasks, mNotes, mCalendar, mCanvas
+    }
+    nonisolated(unsafe) static var c = [Int](repeating: 0, count: Key.allCases.count)
+    nonisolated(unsafe) static var dirty = false
+    @discardableResult @inline(__always)
+    static func add(_ k: Key, _ n: Int = 1) -> Bool {
+        guard on else { return true }
+        c[k.rawValue] += n; dirty = true
+        return true
+    }
+    static func mount(_ page: String, _ n: Int) {
+        switch page {
+        case "tasks": add(.mTasks, n)
+        case "notes": add(.mNotes, n)
+        case "calendar": add(.mCalendar, n)
+        default: add(.mCanvas, n)
+        }
+    }
+    static func flush(_ t: CFTimeInterval) {
+        guard on, dirty else { return }
+        dirty = false
+        var s = String(format: "LDC %.4f", t)
+        for k in Key.allCases { s += " \(k)=\(c[k.rawValue])" }
+        print(s)
+    }
+}
+
+/// Layer-tree proof for the cuts: `LTREE <label> win=<class> vis=<bool> views=N layers=N blurviews=N backdrops=N glass=N`
+/// (backdrops: layers whose class name holds "Backdrop"; glass: views or layers whose class name holds "Glass").
+/// Printed 1.2 s after the first reveal, and on the distributed notification `<bundle id>.ladder.probe.<a|b|c>`.
+enum LadderProbe {
+    nonisolated(unsafe) static var revealsSeen = 0
+    @MainActor static func observe() {
+        guard let id = Bundle.main.bundleIdentifier else { return }
+        for label in ["a", "b", "c"] {
+            DistributedNotificationCenter.default().addObserver(forName: Notification.Name("\(id).ladder.probe.\(label)"),
+                                                                object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { walk(label) }
+            }
+        }
+    }
+    @MainActor static func revealed() {
+        revealsSeen += 1
+        guard revealsSeen == 1 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { MainActor.assumeIsolated { walk("reveal1") } }
+    }
+    @MainActor static func walk(_ label: String) {
+        for w in NSApp.windows where w.isVisible {
+            guard let root = w.contentView?.superview ?? w.contentView else { continue }
+            var views = 0, blurViews = 0, glassViews = 0
+            func visit(_ v: NSView) {
+                views += 1
+                let n = String(describing: type(of: v))
+                if n.contains("AtticVariableBlurView") { blurViews += 1 }
+                if n.contains("Glass") { glassViews += 1 }
+                v.subviews.forEach(visit)
+            }
+            visit(root)
+            var layers = 0, backdrops = 0, glassLayers = 0
+            func walkLayer(_ l: CALayer) {
+                layers += 1
+                let n = String(describing: type(of: l))
+                if n.contains("Backdrop") { backdrops += 1 }
+                if n.contains("Glass") { glassLayers += 1 }
+                (l.sublayers ?? []).forEach(walkLayer)
+            }
+            if let l = root.layer { walkLayer(l) }
+            let line = "LTREE \(label) win=\(type(of: w)) views=\(views) layers=\(layers) blurviews=\(blurViews) backdrops=\(backdrops)"
+                + " glassviews=\(glassViews) glasslayers=\(glassLayers) " + LadderCount.Key.allCases.filter { "\($0)".hasPrefix("m") }
+                .map { "\($0)=\(LadderCount.c[$0.rawValue])" }.joined(separator: " ")
+            FileHandle.standardError.write(Data((line + "\n").utf8))
+        }
+    }
+}
+
+/// R5's stand-in for the header's hidden ⌘1–⌘4 buttons (`PanelHeader`), so a
+/// page switch is driven the same way on every rung. Nothing is drawn.
+struct LadderPageKeys: View {
+    let onSelectPage: (PanelPage) -> Void
+    var body: some View {
+        Group {
+            ForEach(PanelPage.allCases) { target in
+                Button(target.title) { onSelectPage(target) }
+                    .keyboardShortcut(target.keyEquivalent, modifiers: .command)
+            }
+        }
+        .buttonStyle(.plain)
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// R7's floor page: an empty view with a flat fill per page, so a switch
+/// still changes a pixel and its first frame can be timed.
+struct LadderFloorPage: View {
+    let page: PanelPage
+    var body: some View {
+        Color(white: page == .tasks ? 0.45 : page == .notes ? 0.55 : 0.5, opacity: 0.25)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
