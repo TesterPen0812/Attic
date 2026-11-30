@@ -1517,8 +1517,11 @@ final class NoteStore: ObservableObject {
 
     /// What a commit did to the presented rows, for the records.
     private enum RecordRefresh {
-        /// A reload just rebuilt them.
+        /// A reload just rebuilt them; it left the publish to the save.
         case upToDate
+        /// The commit wrote another context, so the presented rows are unchanged, and the reload
+        /// that follows rebuilds the records from the committed rows and publishes them. Nothing here.
+        case reloadFollows
         /// A plain commit changed these notes in place (and, if said, file rows).
         case changed(Set<UUID>, attachments: Bool)
         /// Not known: read every presented row again.
@@ -1527,7 +1530,7 @@ final class NoteStore: ObservableObject {
 
     private func refreshRecords(_ refresh: RecordRefresh) {
         switch refresh {
-        case .upToDate: break
+        case .upToDate, .reloadFollows: break
         case let .changed(ids, attachments):
             refreshRecords(for: ids)
             #if os(macOS)
@@ -1987,7 +1990,9 @@ final class NoteStore: ObservableObject {
                     // go now, before a reload that can fail (a later document-save reload would otherwise keep them).
                     let plainGuardFailed = WorkspaceLegacyBridge.plainGuardFailed(in: context)
                     if plainGuardFailed { clearVerifiedAttachmentCache() }
-                    try reloadModels(preservingAttachmentProofs: !plainGuardFailed)
+                    // One publish per save: the reload's is left to `registerSuccessfulLocalSave`, after the tag
+                    // inventory has applied the save, so nothing reads the new revision before that.
+                    try reloadModels(preservingAttachmentProofs: !plainGuardFailed, publishing: false)
                     recordRefresh = .upToDate
                 }
                 lastErrorMessage = nil
@@ -2019,7 +2024,8 @@ final class NoteStore: ObservableObject {
     /// the inventory as it was.
     /// A failed reload also drops every attachment proof: what is installed afterwards is not known to be the context
     /// the proofs were made in.
-    private func reloadModels(preservingAttachmentProofs: Bool = false) throws {
+    /// `publishing: false` is only for a save that publishes right after (`save`'s reload of a spent context).
+    private func reloadModels(preservingAttachmentProofs: Bool = false, publishing: Bool = true) throws {
         do {
             #if DEBUG
             if reloadFailures > 0 { reloadFailures -= 1; throw WorkspaceFoundationError.unknown }
@@ -2027,7 +2033,8 @@ final class NoteStore: ObservableObject {
             #endif
             let refreshedContext = try makeFreshContext()
             let presentation = try presentationSnapshot(in: refreshedContext)
-            installPresentation(presentation, using: refreshedContext, preservingAttachmentProofs: preservingAttachmentProofs)
+            installPresentation(presentation, using: refreshedContext, preservingAttachmentProofs: preservingAttachmentProofs,
+                                publishing: publishing)
         } catch {
             clearVerifiedAttachmentCache()
             tagInventoryNeedsRebuild()
@@ -2038,7 +2045,7 @@ final class NoteStore: ObservableObject {
     private func registerSuccessfulLocalSave(changedNoteIDs: Set<UUID>? = nil, records: RecordRefresh = .all) {
         tagInventoryDidSave()
         refreshRecords(records)
-        publishRevision(changedNoteIDs: changedNoteIDs)
+        if case .reloadFollows = records {} else { publishRevision(changedNoteIDs: changedNoteIDs) }
         #if !ATTIC_LOCAL_ONLY
         cloudSyncProtection.noteLocalSave()
         reconcileProtectedCloudSyncActivity(for: .exportData)
@@ -2060,7 +2067,8 @@ final class NoteStore: ObservableObject {
     private func installPresentation(
         _ presentation: NotePresentationSnapshot,
         using sourceContext: ModelContext,
-        preservingAttachmentProofs: Bool = false
+        preservingAttachmentProofs: Bool = false,
+        publishing: Bool = true
     ) {
         context = sourceContext
         let sourceID = ObjectIdentifier(sourceContext)
@@ -2087,7 +2095,7 @@ final class NoteStore: ObservableObject {
         // The records come from these fresh rows in the same step, so a record is never older
         // than the context presented.
         rebuildRecords()
-        publishRevision(changedNoteIDs: nil)
+        if publishing { publishRevision(changedNoteIDs: nil) }
         reconcileFileStorage(with: presentation.attachments)
     }
 
@@ -2099,7 +2107,9 @@ final class NoteStore: ObservableObject {
             invalidateTagInventory(in: transactionContext)
             invalidateAttachmentProofs(in: transactionContext)
             try Self.persistStoreContext(transactionContext, using: persist)
-            registerSuccessfulLocalSave()
+            // The reload below (or its fallback) builds the records once, from the committed rows, and
+            // publishes once; when both fail, the exit at the end publishes.
+            registerSuccessfulLocalSave(records: .reloadFollows)
         } catch {
             let saveError = error.localizedDescription
             transactionContext.rollback()
@@ -2134,6 +2144,8 @@ final class NoteStore: ObservableObject {
             } catch {
                 let message = "Attachments were saved, but their presentation is still updating: \(error.localizedDescription)"
                 lastErrorMessage = message
+                // Nothing was installed: the presented rows, and so the records, are the ones from before.
+                publishRevision(changedNoteIDs: nil)
                 return .persistedButRefreshFailed(message)
             }
             let message = "Attachments were saved and the saved version is shown, but a fresh reload failed: \(error.localizedDescription)"
@@ -2147,7 +2159,7 @@ final class NoteStore: ObservableObject {
     }
 
     private func installPresentation(_ fetchedNotes: [NoteItem], using sourceContext: ModelContext,
-                                     preservingAttachmentProofs: Bool = false) {
+                                     preservingAttachmentProofs: Bool = false, publishing: Bool = true) {
         context = sourceContext
         if !preservingAttachmentProofs { clearVerifiedAttachmentCache() }
         documentReplicaCapabilityCache.removeAll()
@@ -2155,7 +2167,7 @@ final class NoteStore: ObservableObject {
         notes = visibleUniqueNotes(from: fetchedNotes).filter { $0.deletedAt == nil }
         tagInventoryDidReload(fetchedNotes)
         rebuildRecords()
-        publishRevision(changedNoteIDs: nil)
+        if publishing { publishRevision(changedNoteIDs: nil) }
     }
 #endif
 

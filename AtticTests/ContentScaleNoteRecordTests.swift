@@ -1,3 +1,4 @@
+import CryptoKit
 import Observation
 import SwiftData
 import XCTest
@@ -145,5 +146,123 @@ final class ContentScaleNoteRecordTests: XCTestCase {
         settled("delete")
         XCTAssertNil(store.record(withID: second))
         XCTAssertEqual(Set(store.records.keys), [first, third])
+    }
+
+    // MARK: Per-save work: one record pass and one publish (PR 97 round 2, lead's ruling 30 Nov)
+
+    /// Record passes and publishes of the note list across `body` alone.
+    private func passesAndPublishes(_ store: NoteStore, _ body: () async throws -> Void) async rethrows -> (passes: Int, publishes: Int) {
+        var publishes = 0
+        let watch = store.$revision.dropFirst().sink { _ in publishes += 1 }
+        defer { watch.cancel() }
+        let passes = store.recordPassCount
+        try await body()
+        return (store.recordPassCount - passes, publishes)
+    }
+
+    /// A save that is not a plain commit reloads, and the reload rebuilds the records. The note list is
+    /// published once, after the save is applied to the tag inventory; the reload does not publish a
+    /// second time. A plain save is the control: no whole pass, one publish.
+    func testANonPlainSaveBuildsTheRecordsOnceAndPublishesOnce() async throws {
+        NoteStore.checksRecordsAtPublish = true
+        defer { NoteStore.checksRecordsAtPublish = false }
+        let store = try makeStore()
+        let id = try create(store, "Kept")
+        let gone = try create(store, "Deleted", tags: ["x"])
+
+        let plain = try await passesAndPublishes(store) {
+            XCTAssertTrue(store.setTags(["y"], for: try XCTUnwrap(store.note(withID: id))))
+        }
+        let reloadsBefore = store.fullNoteReloadCount
+        let deleted = try await passesAndPublishes(store) {
+            XCTAssertTrue(store.delete(try XCTUnwrap(store.note(withID: gone))))
+        }
+        print("CSREC per-save plain=\(plain) nonPlain=\(deleted) reloads=\(store.fullNoteReloadCount - reloadsBefore)")
+        XCTAssertEqual(store.fullNoteReloadCount - reloadsBefore, 1, "harness: a delete is not a plain commit, so the save reloads")
+        XCTAssertEqual(plain.passes, 0, "control: a plain save builds no whole record pass")
+        XCTAssertEqual(plain.publishes, 1, "control: a plain save publishes once")
+        XCTAssertEqual(deleted.passes, 1, "a non-plain save builds the records once")
+        XCTAssertEqual(deleted.publishes, 1, "a non-plain save publishes the note list once")
+        XCTAssertEqual(store.recordCheckFailures, [], "a publish found a record that differs from its row")
+        XCTAssertEqual(store.recordMismatches(), [])
+        XCTAssertNil(store.record(withID: gone))
+        XCTAssertEqual(store.record(withID: id)?.tags, ["y"])
+    }
+
+    /// The same save when its reload fails: the records are built from the presented rows and the
+    /// note list is still published once.
+    func testANonPlainSaveWhoseReloadFailsStillPublishesOnce() async throws {
+        NoteStore.checksRecordsAtPublish = true
+        defer { NoteStore.checksRecordsAtPublish = false }
+        let store = try makeStore()
+        let id = try create(store, "Kept")
+        let gone = try create(store, "Deleted")
+        store.reloadFailures = 1
+        let deleted = try await passesAndPublishes(store) {
+            XCTAssertTrue(store.delete(try XCTUnwrap(store.note(withID: gone))))
+        }
+        print("CSREC per-save nonPlainReloadFailed=\(deleted)")
+        XCTAssertEqual(store.reloadFailures, 0, "harness: the save's reload failed")
+        XCTAssertEqual(deleted.passes, 1)
+        XCTAssertEqual(deleted.publishes, 1)
+        XCTAssertEqual(store.recordCheckFailures, [])
+        XCTAssertEqual(store.recordMismatches(), [])
+        XCTAssertNil(store.record(withID: gone))
+        XCTAssertNotNil(store.record(withID: id))
+    }
+
+    /// A note whose one file placement has a stored row without its bytes, and the original file.
+    private func storeWithAMissingFile() throws -> (store: NoteStore, noteID: UUID, attachmentID: UUID, source: URL) {
+        let bytes = Data(repeating: 0x42, count: 4_096)
+        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let noteID = UUID(), attachmentID = UUID()
+        let source = try ownedTemporaryFile(named: "original.pdf", prefix: "ContentScaleImport")
+        try bytes.write(to: source)
+        let container = try PersistenceController.makeContainer(inMemory: true)
+        let seed = ModelContext(container)
+        let note = NoteItem(id: noteID, title: "Attached", body: "Attached", createdAt: Date(timeIntervalSince1970: 1_700_000_000))
+        note.content = try NoteContentCodec.encode(NoteDocument(blocks: [.text("Attached"),
+            .file(attachmentID: attachmentID, filename: "original.pdf", contentTypeIdentifier: "com.adobe.pdf",
+                  byteCount: Int64(bytes.count))]))
+        seed.insert(note)
+        seed.insert(NoteAttachment(id: attachmentID, noteID: noteID, originalFilename: "original.pdf",
+            contentTypeIdentifier: "com.adobe.pdf", byteCount: Int64(bytes.count), sortIndex: 0,
+            contentDigest: digest, createdAt: Date(timeIntervalSince1970: 1_700_000_000), payload: nil))
+        try seed.save()
+        let store = NoteStore(container: container, attachmentFileStore: makeTestAttachmentFileStore())
+        addTeardownBlock { [weak store] in await store?.waitForAttachmentReconciliation() }
+        return (store, noteID, attachmentID, source)
+    }
+
+    /// Both import entries (Locate on a file row, Locate on a placement) commit in a separate context
+    /// and then reload: the records are built once, from the reloaded rows, and published once. With
+    /// the reload failing, the committed rows are presented instead, still once.
+    func testAnImportBuildsTheRecordsOnceAndPublishesOnce() async throws {
+        NoteStore.checksRecordsAtPublish = true
+        defer { NoteStore.checksRecordsAtPublish = false }
+        for entry in ["locateAttachment", "locatePlacement"] {
+            for failingReload in [false, true] {
+                let (store, noteID, attachmentID, source) = try storeWithAMissingFile()
+                if failingReload { store.reloadFailures = 1 }
+                var located = false
+                let counted = try await passesAndPublishes(store) {
+                    if entry == "locateAttachment" {
+                        let shown = try XCTUnwrap(store.attachments(for: noteID).first { $0.id == attachmentID })
+                        located = await store.locateAttachment(shown, at: source)
+                    } else {
+                        let load = try XCTUnwrap(store.loadDocument(noteID: noteID))
+                        let block = try XCTUnwrap(load.content.document?.blocks.first { $0.attachmentID == attachmentID })
+                        located = await store.locatePlacement(block, noteID: noteID, at: source) { true }
+                    }
+                }
+                print("CSREC import entry=\(entry) failingReload=\(failingReload) located=\(located) counted=\(counted)")
+                XCTAssertTrue(located, "\(entry) failingReload=\(failingReload): harness: the import committed")
+                if failingReload { XCTAssertEqual(store.reloadFailures, 0, "\(entry): harness: the import's reload failed") }
+                XCTAssertEqual(counted.passes, 1, "\(entry) failingReload=\(failingReload): an import builds the records once")
+                XCTAssertEqual(counted.publishes, 1, "\(entry) failingReload=\(failingReload): an import publishes the note list once")
+                XCTAssertEqual(store.recordCheckFailures, [], "\(entry) failingReload=\(failingReload)")
+                XCTAssertEqual(store.recordMismatches(), [], "\(entry) failingReload=\(failingReload)")
+            }
+        }
     }
 }
