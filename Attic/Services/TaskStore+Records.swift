@@ -157,6 +157,7 @@ extension TasksViewOptions {
 }
 extension TasksPageModel {
     func doneMetadata(for task: TaskItem) -> String? { doneMetadata(for: TaskRecord(task)) }
+    func rowModel(for task: TaskItem, match: String? = nil) -> TasksListRow { rowModel(for: TaskRecord(task), match: match) }
     func quickLookSubtasks(of id: UUID, _ subtasks: [TaskItem]) -> [TaskRecord] {
         quickLookSubtasks(of: id, subtasks.map { TaskRecord($0) })
     }
