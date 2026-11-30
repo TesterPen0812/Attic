@@ -62,6 +62,8 @@ final class TasksBreadthGuardTests: XCTestCase {
         let press = turn(hosting, pointer, rows.map(\.id), target: tick) { model.completeAcknowledged(tick) { _ in } }
         assertDelivered(press, "press")
         assertOnlyChanged(press, "press")
+        let pressed = model.rows(for: .now).first { $0.id == tick }
+        XCTAssertEqual(pressed?.status, .todo, "harness: the press has not saved yet")
         let save = turn(hosting, pointer, rows.map(\.id), target: tick) {
             model.settlePendingCompletionAcknowledgements(through: tick)
         }
@@ -72,6 +74,9 @@ final class TasksBreadthGuardTests: XCTestCase {
         // itself, which no body reads now (content-scale Tasks PR).
         XCTAssertTrue(save.wrappers.contains(tick), "save: the saved state did not reach the row")
         XCTAssertEqual(model.rows(for: .now).first { $0.id == tick }?.status, .done, "save: the row's list holds the saved state")
+        XCTAssertNotNil(pressed, "harness: the pressed row was listed")
+        XCTAssertTrue(model.rows(for: .now).first { $0.id == tick }?.model == pressed?.model,
+                      "save: the saved row draws something the pressed row did not, so its leaf had to run")
         let release = turn(hosting, pointer, rows.map(\.id), target: tick) { model.releaseHold(tick) }
         assertOnlyChanged(release, "release")
         XCTAssertFalse(model.listSnapshot(for: .now).sections.open.contains { $0.id == tick }, "the released row left the open rows")

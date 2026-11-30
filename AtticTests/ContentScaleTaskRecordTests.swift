@@ -163,6 +163,26 @@ final class ContentScaleTaskRecordTests: XCTestCase {
         XCTAssertEqual(store.record(withID: gamma)?.title, "Gamma from outside")
         XCTAssertNil(store.create(title: ""), "harness: a blank title is refused")
         try assertInStep(store, "refused create")
+
+        // The writes that change the shown list before their save, each with the save refused:
+        // the list and the records come back to what is stored, in the same order.
+        XCTAssertTrue(store.setStatus(.done, for: try task(gamma)))
+        clock.value = clock.value.addingTimeInterval(3 * 24 * 60 * 60)
+        let stored = ids(store.tasks)
+        failing.on = true
+        XCTAssertNil(store.create(title: "Never saved either"))
+        try assertInStep(store, "refused new task")
+        _ = store.duplicate(taskIDs: [gamma])
+        try assertInStep(store, "refused duplicate")
+        XCTAssertFalse(store.delete(taskIDs: [gamma]))
+        try assertInStep(store, "refused delete")
+        XCTAssertEqual(store.moveCompletedToDoneLog(before: clock.value), 0)
+        try assertInStep(store, "refused log move")
+        failing.on = false
+        XCTAssertEqual(Set(ids(store.tasks)), Set(stored), "the refused writes left the shown tasks as stored")
+        XCTAssertEqual(ids(store.shownRecords), ids(store.tasks), "and the records in the list's order")
+        XCTAssertGreaterThan(store.moveCompletedToDoneLog(before: clock.value), 0, "harness: the same log move saves once allowed")
+        try assertInStep(store, "log move after the refusals")
         XCTAssertGreaterThan(publishes, 20, "harness: the store published at each step")
     }
 
