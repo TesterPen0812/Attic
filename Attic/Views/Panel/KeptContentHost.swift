@@ -8,10 +8,14 @@ import SwiftUI
 /// does not run, lay out or walk its SwiftUI graph, and an update inside it
 /// does not run the panel's (host-boundary.md §4.3).
 ///
-/// The rules (§4.2): the host is always attached to the window (never
-/// detached or `isHidden`: both broke the resize driver, hidden-pages.md:34),
-/// takes the live size, gets no new root view while it is not shown, and
-/// takes no clicks and answers no accessibility queries while it is not.
+/// The rules (§4.2): the host takes the live size, gets no new root view
+/// while it is not shown, and takes no clicks and answers no accessibility
+/// queries while it is not. A tab host is always attached to the window. A
+/// shell page's host (Notes, Calendar, Draw) leaves the window once its hide
+/// has settled and is put back in the update that draws it
+/// (`detachesWhenSettled`; page-detach-30nov-brief.md). `isHidden` is never
+/// used: it measured worse than leaving the window (page-boundary-30nov.md,
+/// "Hide and detach").
 final class KeptContentHostingView: NSHostingView<AnyView> {
     /// Whether the content takes part in input and accessibility: the tab
     /// selected on the active page (host-boundary.md §4.2, HB-01). Drawn is
@@ -63,6 +67,12 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
                 if takesTheHideTurn, window != nil { openTheHideTurn() }
                 return
             }
+            // Back in the window first, in the update that draws it: the
+            // owed pass below then takes the window's size and environment
+            // before the slide's first frame, and the claim that follows
+            // (`isInteractive`, set after this in `updateNSView`) finds it
+            // in its window.
+            reattach()
             hideTurnPassesLeft = 0
             holdsLayout = false
             if owesLayout {
@@ -295,7 +305,78 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
             return
         }
         AtticOverlayHierarchy.layoutPass { super.layout() }
-        if !isDrawn, !bounds.isEmpty { holdsLayout = true }
+        if !isDrawn, !bounds.isEmpty {
+            holdsLayout = true
+            detachWhenSettled()
+        }
+    }
+
+    // MARK: A hidden page leaves the window (page-detach-30nov-brief.md)
+
+    /// The hold of a shell page's host (`KeptContentHost.page`): set, the
+    /// host's container leaves the window once its hide has settled and is
+    /// put back in the update that draws it. A size write then reaches no
+    /// view of a page that is not shown (page-boundary-30nov.md, "Hide and
+    /// detach": Resize Notes 18.2 ms a write against 26.5, Air, macOS 26,
+    /// 60 Hz). The page stays built: its graph, views and state are kept,
+    /// so the switch draws it warm. Nil for a tab host, which stays.
+    weak var detachment: KeptContentDetachment?
+    private var waitsToDetach = false
+
+    /// Leaves at the first time the main run loop is about to wait with the
+    /// host still not drawn and its hide's turn closed: after the display
+    /// cycle that drew its last frame, and after the hide gave up the
+    /// keyboard (`releaseKeyboard`, in the update that hid it). Leaving
+    /// never moves the keyboard: while a view in the page still holds it,
+    /// the page stays (`KeptContentHostCounts.detachRefusals`).
+    private func detachWhenSettled() {
+        guard let detachment, !detachment.isDetached, !waitsToDetach else { return }
+        waitsToDetach = true
+        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, CFIndex.max) { [weak self] observer, _ in
+            let done: Bool = MainActor.assumeIsolated {
+                guard let self else { return true }
+                guard !self.isDrawn, self.detachment?.isDetached == false else {
+                    self.waitsToDetach = false
+                    return true
+                }
+                if self.hideTurnIsOpen || self.hideTurnPassesLeft > 0 { return false }
+                self.waitsToDetach = false
+                self.detach()
+                return true
+            }
+            if done { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+    }
+
+    private func detach() {
+        guard let detachment, let container = superview as? KeptContentContainer,
+              let parent = container.superview, let window else { return }
+        if let holder = (window.firstResponder as? NSTextView)?.delegate as? NSView ?? window.firstResponder as? NSView,
+           holder === container || holder.isDescendant(of: container) {
+            #if DEBUG
+            KeptContentHostCounts.detachRefusals += 1
+            #endif
+            return
+        }
+        detachment.hold(container, from: parent)
+        container.removeFromSuperview()
+        #if DEBUG
+        KeptContentHostCounts.detaches += 1
+        #endif
+    }
+
+    /// Back in the slot it left, at the slot's current size (a resize while
+    /// it was away moved the slot, not the container).
+    private func reattach() {
+        guard let detachment, let container = detachment.container else { return }
+        defer { detachment.release() }
+        guard let parent = detachment.parent else { return }
+        container.frame = parent.bounds
+        parent.addSubview(container)
+        #if DEBUG
+        KeptContentHostCounts.reattaches += 1
+        #endif
     }
 
     /// HB-09 (host-boundary.md §5.1, hb09-key-note §1): whether a focus
@@ -435,8 +516,56 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
     }
 }
 
+/// What holds a page host's container while it is out of the window
+/// (`KeptContentHostingView.detachment`): the representable's coordinator
+/// owns it, so the container lives as long as the view SwiftUI keeps and
+/// no longer (HB-10). The slot it left is held weakly.
+@MainActor
+final class KeptContentDetachment {
+    private(set) var container: KeptContentContainer?
+    private(set) weak var parent: NSView?
+    var isDetached: Bool { container != nil }
+
+    fileprivate func hold(_ container: KeptContentContainer, from parent: NSView) {
+        self.container = container
+        self.parent = parent
+        #if DEBUG
+        Self.detached.add(container)
+        container.detachedFrom = parent
+        #endif
+    }
+
+    func release() {
+        #if DEBUG
+        if let container { Self.detached.remove(container); container.detachedFrom = nil }
+        #endif
+        container = nil
+        parent = nil
+    }
+
+    #if DEBUG
+    /// Every container out of its window, for the tests' view walks
+    /// (`NSView.atticSubviewsWithDetachedPages`).
+    fileprivate static let detached = NSHashTable<KeptContentContainer>.weakObjects()
+    #endif
+}
+
+#if DEBUG
+extension NSView {
+    /// The subviews, and any page container that left this view's window
+    /// from here (`KeptContentDetachment`), so a test that walks the panel
+    /// still finds a hidden page where it sits.
+    var atticSubviewsWithDetachedPages: [NSView] {
+        subviews + KeptContentDetachment.detached.allObjects.filter { $0.detachedFrom === self }
+    }
+}
+#endif
+
 /// The container the slot sizes; the host fills it.
 final class KeptContentContainer: NSView {
+    #if DEBUG
+    fileprivate(set) weak var detachedFrom: NSView?
+    #endif
     fileprivate(set) var host: KeptContentHostingView?
     override var isFlipped: Bool { true }
 
@@ -496,6 +625,8 @@ struct KeptContentHost<Content: View>: NSViewRepresentable {
         /// The host, as its content knows it (one box for the host's life,
         /// so the root it is in stays equal).
         let reference = KeptHostReference()
+        /// A page's container while it is out of the window.
+        let detachment = KeptContentDetachment()
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -510,7 +641,10 @@ struct KeptContentHost<Content: View>: NSViewRepresentable {
         host.autoresizingMask = [.width, .height]
         host.frame = container.bounds
         host.claimsKeyboard = claimsKeyboard
-        if let page { PanelPageKeyboard.tag(host, .page(page)) }
+        if let page {
+            PanelPageKeyboard.tag(host, .page(page))
+            host.detachment = context.coordinator.detachment
+        }
         container.host = host
         container.addSubview(host)
         context.coordinator.hiddenRootSet = !drawn
@@ -547,6 +681,11 @@ struct KeptContentHost<Content: View>: NSViewRepresentable {
         coordinator.hiddenRootSet = !drawn
         coordinator.drawnRows = drawn ? rows : nil
         host.isInteractive = interactive
+    }
+
+    /// A page dismantled while out of the window is let go with its view.
+    static func dismantleNSView(_ container: KeptContentContainer, coordinator: Coordinator) {
+        coordinator.detachment.release()
     }
 
     /// Whether a root moves the rows of the drawn root before it. A root
@@ -776,6 +915,11 @@ enum KeptContentHostCounts {
     static var heldPastTheHide: [ObjectIdentifier: Int] = [:]
     /// Root sets that laid the host out in their own pass.
     static var laidOutInSet = 0
+    /// Page containers taken out of the window, put back, and kept in
+    /// because a view in them held the keyboard.
+    static var detaches = 0
+    static var reattaches = 0
+    static var detachRefusals = 0
     static var roots = Split()
     /// `updateNSView` calls, by drawn or not.
     static var updates = Split()
@@ -798,6 +942,9 @@ enum KeptContentHostCounts {
         passesOfTheHide = [:]
         heldPastTheHide = [:]
         laidOutInSet = 0
+        detaches = 0
+        reattaches = 0
+        detachRefusals = 0
         roots = Split()
         updates = Split()
         environments = Split()

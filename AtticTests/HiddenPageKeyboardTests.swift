@@ -1070,9 +1070,16 @@ extension HiddenPageKeyboardTests {
                     XCTFail("\(shown) shown: Tab step \(step) entered hidden \(page)")
                 }
             }
-            // Accessibility, from the window down.
+            // Accessibility, from the panel's content down, as a client reads it
+            // (an assistive client on, as TasksTabHostTests turns it on).
+            let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+            NSApp.accessibilitySetValue(true, forAttribute: enhanced)
+            defer { NSApp.accessibilitySetValue(false, forAttribute: enhanced) }
+            _ = content.accessibilityChildren()
+            spin(0.5)
             var seen = 0
-            var queue: [Any] = rig.panel.accessibilityChildren() ?? []
+            var fromShown = 0
+            var queue: [Any] = [content]
             while let element = queue.first, seen < 4000 {
                 queue.removeFirst()
                 seen += 1
@@ -1080,17 +1087,12 @@ extension HiddenPageKeyboardTests {
                     XCTFail("\(shown) shown: the accessibility tree holds hidden \(page)'s \(type(of: view))")
                     continue
                 }
-                let children: [Any]?
-                if let view = element as? NSView {
-                    children = view.accessibilityChildren()
-                } else if let node = element as? NSAccessibilityElement {
-                    children = node.accessibilityChildren()
-                } else {
-                    children = (element as? NSObject)?.accessibilityAttributeValue(.children) as? [Any]
-                }
-                queue.append(contentsOf: children ?? [])
+                if let view = element as? NSView, let host = hosts[shown], view === host || view.isDescendant(of: host) { fromShown += 1 }
+                queue.append(contentsOf: (element as AnyObject).accessibilityChildren?() ?? [])
             }
-            XCTAssertGreaterThan(seen, 1, "harness: the panel's accessibility tree was walked")
+            print("PDK2 \(shown) accessibility elements walked=\(seen) shownHostViews=\(fromShown)")
+            XCTAssertGreaterThan(seen, 10, "harness: the panel's accessibility tree was walked")
+            if hosts[shown] != nil { XCTAssertGreaterThan(fromShown, 0, "harness: \(shown) shown is read") }
         }
         show(.tasks, rig)
     }
