@@ -6688,6 +6688,8 @@ private struct TasksSubtaskDraftView<Content: View>: View {
     static var bodyRuns = 0
     /// Runs of the Now and Later list's body (`TasksListBody`, Option A).
     static var listBodyRuns = 0
+    /// Runs of the Done page's body (content-scale guards).
+    static var doneBodyRuns = 0
     /// New environments below the page's key handler.
     static var environmentsBelowKeys = 0
     /// The same count below the tabs' key handlers.
