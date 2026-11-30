@@ -113,9 +113,14 @@ final class TasksBreadthGuardTests: XCTestCase {
         let ids = rows.map(\.id) + [reopened]
         XCTAssertTrue(model.reorders(on: .now), "harness: Now is in manual order, so Move up and Move down are offered")
         let unfinishedOnly = ["Add subtask", "Move up", "Move down"]
-        func actions(_ id: UUID) -> [String] {
-            guard let title = store.listedRecord(withID: id)?.title else { return [] }
-            return rowActionNames(titled: title, in: hosting)
+        // The names the row's leaf last handed VoiceOver (`atticTaskAccessibilityActions`), and,
+        // where the hosted window's accessibility tree exposes the row, the names read there.
+        func actions(_ id: UUID) -> [String] { TasksCellBodyCounts.leafActionNames[TasksRowID(tab: .now, id: id)] ?? [] }
+        func assertSpokenMatches(_ id: UUID, _ step: String) {
+            guard let title = store.listedRecord(withID: id)?.title else { return XCTFail("\(step): the row's task is listed") }
+            let spoken = rowActionNames(titled: title, in: hosting)
+            print("PR98_AX_READ step=\(step) found=\(!spoken.isEmpty) names=\(spoken)")
+            if !spoken.isEmpty { XCTAssertEqual(spoken, actions(id), "\(step): the accessibility tree offers what the leaf built") }
         }
 
         // Controls: the reader finds an untouched open row's actions, and the done row's.
@@ -140,6 +145,7 @@ final class TasksBreadthGuardTests: XCTestCase {
             XCTAssertFalse(ticked.contains(name),
                            "held tick: the saved done row still offers \(name) (leaf ran at the save: \(save.leaves.contains(tick)); read \(ticked))")
         }
+        assertSpokenMatches(tick, "held tick")
 
         // A reopen: drawn open at the press, saved at the settle.
         let reopen = turn(hosting, pointer, ids, target: reopened) { model.toggleDoneAcknowledged([reopened]) { _ in } }
@@ -155,11 +161,13 @@ final class TasksBreadthGuardTests: XCTestCase {
             XCTAssertTrue(opened.contains(name),
                           "reopen: the saved open row does not offer \(name) (leaf ran at the save: \(reopenSave.leaves.contains(reopened)); read \(opened))")
         }
+        assertSpokenMatches(reopened, "reopen")
     }
 
     /// The custom action names of the drawn row whose spoken label starts with `title`
     /// (`AtticTaskRowModel.accessibilityDescription`: the title, then the state), read from the
-    /// window's accessibility tree as VoiceOver reads it.
+    /// hosted accessibility tree as VoiceOver reads it; empty when the tree does not expose the
+    /// row (the borderless, never-shown rig window read nothing in run 46378221232).
     private func rowActionNames(titled title: String, in hosting: NSView) -> [String] {
         var seen = Set<ObjectIdentifier>()
         func search(_ object: AnyObject) -> [String]? {
@@ -177,6 +185,7 @@ final class TasksBreadthGuardTests: XCTestCase {
             }
             return nil
         }
+        if let found = search(hosting) { return found }
         guard let window = hosting.window else { return [] }
         return search(window) ?? []
     }

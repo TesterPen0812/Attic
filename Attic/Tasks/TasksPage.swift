@@ -2089,12 +2089,17 @@ struct TasksPage: View {
         // every change to the page's model reached every row's cell, and
         // each rebuilt its whole row. An editor or a picker open on the
         // row always redraws it (they show live state).
-        TasksRowSnapshot(key: TasksRowKey(model: row.model, isSelected: isSelected, selectionRun: run, isExpanded: isExpanded,
+        TasksRowSnapshot(key: TasksRowKey(model: row.model, status: row.status, isSelected: isSelected, selectionRun: run, isExpanded: isExpanded,
                                           isDropTarget: live.isDropTarget, isFocused: live.focus.isFocused, tab: tab,
                                           layout: layout, isLive: editing || live.metaPopover != nil)) {
             #if DEBUG
             let _ = TasksCellBodyCounts.noteLeaf(TasksRowID(tab: tab, id: id), model: row.model,
                                                  isSelected: isSelected, isFocused: live.focus.isFocused)
+            #endif
+            let rowActions = actions(for: id, in: tab, status: row.status)
+            #if DEBUG
+            let _ = TasksCellBodyCounts.noteLeafActions(TasksRowID(tab: tab, id: id),
+                                                        rowActions.accessibilityActions(for: row.model.state).map(\.name))
             #endif
             let drawRow = {
                 AtticTaskRow(
@@ -2104,7 +2109,7 @@ struct TasksPage: View {
                     isExpanded: isExpanded,
                     dropLabel: live.isDropTarget ? (model.services.addFilesToTaskNote != nil ? String(localized: "Add to task's note")
                                                                                                 : String(localized: "Add to page")) : nil,
-                    actions: actions(for: id, in: tab),
+                    actions: rowActions,
                     onToggleExpanded: { toggleExpanded(id) },
                     onSelect: { rowClicked(id, tab: tab) },
                     // Done's rows too (the design's goOn and double-click).
@@ -2449,8 +2454,11 @@ struct TasksPage: View {
         NSApp.currentEvent?.type == .keyDown ? model.targets(for: id) : [id]
     }
 
-    /// Internal for tests: the keys' and VoiceOver's commands, reported the menu's way.
-    func actions(for id: UUID, in tab: TasksTab) -> AtticTaskActions {
+    /// Internal for tests: the keys' and VoiceOver's commands, reported the menu's way. `status`
+    /// is the drawn row's own (`TasksListRow.status`, which its key carries), so the commands
+    /// offered only on an unfinished row follow the row's saved status; without it the store's
+    /// record is read, as a caller that builds the commands when they run (the keys) wants.
+    func actions(for id: UUID, in tab: TasksTab, status: TaskStatus? = nil) -> AtticTaskActions {
         if tab == .done {
             return AtticTaskActions(
                 // The same scope rule as live rows: the circle acts on its
@@ -2483,7 +2491,7 @@ struct TasksPage: View {
                 names: .init(openPage: opensTaskNotes ? String(localized: "Open page") : detailsActionName(for: id))
             )
         }
-        let unfinished = store.record(withID: id).map { $0.status != .done } == true
+        let unfinished = (status ?? store.record(withID: id)?.status).map { $0 != .done } == true
         return AtticTaskActions(
             // The circle's click acts on its row; Space on a row that is part
             // of a multi-selection acts on the selection, as the menu does
@@ -4986,6 +4994,9 @@ final class TasksDragSession {
     static var passPalettes: [TasksRowID: AtticTagPalette] = [:]
     static var leaves: [TasksRowID: Int] = [:]
     static var leafModels: [TasksRowID: AtticTaskRowModel] = [:]
+    /// The VoiceOver action names each row's leaf last built (what
+    /// `atticTaskAccessibilityActions` hands the row).
+    static var leafActionNames: [TasksRowID: [String]] = [:]
     /// What each row's leaf last drew of the page's state for it: the
     /// selection tint (and its actions button) and the keyboard's ring.
     static var leafStates: [TasksRowID: (isSelected: Bool, isFocused: Bool)] = [:]
@@ -5025,6 +5036,11 @@ final class TasksDragSession {
         leafStates[row] = (isSelected, isFocused)
     }
 
+    static func noteLeafActions(_ row: TasksRowID, _ names: @autoclosure () -> [String]) {
+        guard records else { return }
+        leafActionNames[row] = names()
+    }
+
     static func note(_ row: TasksRowID, dragGroup: @escaping () -> [UUID]) {
         guard records else { return }
         evaluations[row, default: 0] += 1
@@ -5044,6 +5060,7 @@ final class TasksDragSession {
         passes = [:]
         leaves = [:]
         leafModels = [:]
+        leafActionNames = [:]
         leafStates = [:]
         cellStates = [:]
         drawnRuns = []
@@ -5908,6 +5925,10 @@ final class TasksPointerProbeView: NSView {
 /// so skipping a rebuild never leaves one acting on stale state.
 struct TasksRowKey: Equatable {
     let model: AtticTaskRowModel
+    /// The row's saved status (`TasksListRow.status`). The leaf's commands follow it ("Add
+    /// subtask", "Move up" and "Move down" only on an unfinished row), and a held tick's save
+    /// changes it while what the row draws stays the same (PR 98 fix round 1).
+    let status: TaskStatus
     let isSelected: Bool
     let selectionRun: AtticSelectionRun
     let isExpanded: Bool
@@ -5919,7 +5940,7 @@ struct TasksRowKey: Equatable {
     let isLive: Bool
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        !lhs.isLive && !rhs.isLive && lhs.model == rhs.model && lhs.isSelected == rhs.isSelected
+        !lhs.isLive && !rhs.isLive && lhs.model == rhs.model && lhs.status == rhs.status && lhs.isSelected == rhs.isSelected
             && lhs.selectionRun == rhs.selectionRun && lhs.isExpanded == rhs.isExpanded && lhs.isDropTarget == rhs.isDropTarget
             && lhs.isFocused == rhs.isFocused && lhs.tab == rhs.tab
             // Native layout resizes the row. Its controls and callbacks
