@@ -221,6 +221,7 @@ struct AtticPanelView: View {
         ProcessInfo.processInfo.environment["ATTIC_UI_TESTING"] == "1"
 
     var body: some View {
+        let _ = LadderCount.add(.shell)
         let _ = relevantSettings
         let _ = relevantUIState
         #if ATTIC_LOCAL_ONLY
@@ -241,7 +242,7 @@ struct AtticPanelView: View {
                 // "Tall island": pull a page out), never here as well.
                 ForEach(PanelPage.allCases) { page in
                     if page == currentPage
-                        || (uiState.builtPages.contains(page) && !uiState.pagesElsewhere.contains(page)) {
+                        || (!Ladder.onlyShown && uiState.builtPages.contains(page) && !uiState.pagesElsewhere.contains(page)) {
                         // Every page takes the same layout: it carries
                         // no size, so a resize hands no page a new value.
                         let layout = pageLayout
@@ -254,6 +255,8 @@ struct AtticPanelView: View {
                             .onAppear {
                                 PerformanceSignposts.noteInput("page-mounted \(page.rawValue)")
                             }
+                            .onAppear { LadderCount.mount(page.rawValue, 1) }
+                            .onDisappear { LadderCount.mount(page.rawValue, -1) }
                             .onChange(of: page == currentPage) { _, shown in
                                 if shown { PerformanceSignposts.noteInput("page-current \(page.rawValue)") }
                             }
@@ -280,26 +283,30 @@ struct AtticPanelView: View {
         .environment(\.panelPageTransit, uiState.pageTransit)
         .coordinateSpace(PanelPageLayout.coordinateSpace)
         .overlay(alignment: .top) {
-            header.modifier(PanelHeaderDim(state: topRowState, page: currentPage))
+            if Ladder.noShell {
+                LadderPageKeys(onSelectPage: selectPage)
+            } else {
+                header.modifier(PanelHeaderDim(state: topRowState, page: currentPage))
+            }
         }
         .overlay(alignment: .bottom) {
             // The bottom bar every page shares (owner, 2026-10-31): drawn
             // once, so a page switch never moves, fades or rebuilds it.
-            if uiState.isPageContentLoaded || (PanelUIState.retainsLightweightHostsWhenHidden && uiState.hasEverLoadedPageContent) {
+            if !Ladder.noShell, uiState.isPageContentLoaded || (PanelUIState.retainsLightweightHostsWhenHidden && uiState.hasEverLoadedPageContent) {
                 PanelSharedBottomBar(chrome: sharedChrome, page: currentPage, layout: pageLayout, agentChat: uiState.agentChat)
             }
         }
         .overlay {
             // Over the bar, never in it: the card takes the bar's row (P4)
             // while the bar's own pills and "+" fade out under it.
-            if uiState.isPageContentLoaded || (PanelUIState.retainsLightweightHostsWhenHidden && uiState.hasEverLoadedPageContent) {
+            if !Ladder.noShell, uiState.isPageContentLoaded || (PanelUIState.retainsLightweightHostsWhenHidden && uiState.hasEverLoadedPageContent) {
                 ComposerOverlay(model: composer, layout: pageLayout, chrome: sharedChrome, room: composerState.room)
             }
         }
         .overlay {
             // The floating agent chat, over the page and its bars. Closed, it
             // is an empty view, whatever its run is doing.
-            if uiState.agentChat.isConnected, uiState.isPageContentLoaded {
+            if !Ladder.noShell, uiState.agentChat.isConnected, uiState.isPageContentLoaded {
                 AgentChatHost(bar: uiState.agentChat.bar, room: composerState.room, model: uiState.agentChat, layout: pageLayout,
                               page: currentPage, chrome: sharedChrome,
                               rows: { [tasksPageState] ids in tasksPageState.builtModel?.agentRowFrames(ids) ?? [] },
@@ -318,7 +325,7 @@ struct AtticPanelView: View {
             }
         }
         .overlay(alignment: .bottom) {
-            notices
+            if !Ladder.noShell { notices }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onPreferenceChange(PanelPageNoticeClearancePreferenceKey.self) { clearance in
@@ -360,6 +367,15 @@ struct AtticPanelView: View {
 
     @ViewBuilder
     private func pageHost(_ page: PanelPage, layout: PanelPageLayout) -> some View {
+        if Ladder.floor {
+            LadderFloorPage(page: page)
+        } else {
+            realPageHost(page, layout: layout)
+        }
+    }
+
+    @ViewBuilder
+    private func realPageHost(_ page: PanelPage, layout: PanelPageLayout) -> some View {
         switch page {
         case .tasks:
             // Phase 3: a task's page opens over the list, which stays built
