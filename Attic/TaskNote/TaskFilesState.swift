@@ -34,6 +34,11 @@ final class TaskFilesState: ObservableObject {
     /// The files a row's paperclip counts and its files list shows: the
     /// legacy list for an unmigrated family (as on main), Earlier files
     /// for a migrated one.
+    func rowFiles(for task: TaskRecord) -> [TaskImageReference] {
+        guard task.parentID == nil, let status = statuses[task.id], status.kind == .migrated else { return task.attachments }
+        return status.earlier
+    }
+
     func rowFiles(for task: TaskItem) -> [TaskImageReference] {
         guard task.parentID == nil, let status = statuses[task.id], status.kind == .migrated else { return task.attachments }
         return status.earlier

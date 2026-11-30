@@ -570,9 +570,9 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     /// Transient value copies for a command awaiting its durable family
     /// transaction. The store's SwiftData instances are never modified by
     /// this preview, so rollback only removes the copies.
-    private var acknowledgedRows: [UUID: TaskItem] = [:]
+    private var acknowledgedRows: [UUID: TaskRecord] = [:]
     private var acknowledgedDeleted: Set<UUID> = []
-    private var acknowledgedCreated: [TaskItem] = []
+    private var acknowledgedCreated: [TaskRecord] = []
     @StoredThenSent(listInput: true) private(set) var acknowledgementRevision: UInt64 = 0
     private var acknowledgedTaskCommand: (() -> Bool)?
     /// Includes failures from commands that reenter settlement to preserve Undo order.
@@ -629,11 +629,11 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     /// Giving a Later task a date moves it to Now under that day (the
     /// store's rule), and the page follows it there, as the design does.
     func followDatedOutOfLater(_ ids: [UUID]) {
-        guard tab == .backlog, ids.contains(where: { store.task(withID: $0)?.listedStatus == .todo }) else { return }
+        guard tab == .backlog, ids.contains(where: { store.record(withID: $0)?.listedStatus == .todo }) else { return }
         let keep = selection
         select(tab: .now)
         guard self.tab == .now else { return }
-        for id in keep where store.task(withID: id) != nil { selection.insert(id) }
+        for id in keep where store.record(withID: id) != nil { selection.insert(id) }
     }
 
     func foldAllGroups(_ keys: [String], folded: Bool, on tab: TasksTab) {
@@ -762,7 +762,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     var memory: TasksPageMemory?
     /// Loaded pages of the Done log (lazily, a page at a time). Published
     /// through `doneResults`, as `doneSearch` is.
-    private(set) var doneLogTasks: [TaskItem] = [] {
+    private(set) var doneLogTasks: [TaskRecord] = [] {
         didSet { doneResultsChanged() }
     }
     private(set) var doneLogHasMore = false {
@@ -779,7 +779,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     private var doneResultsUnsent = false
     /// The loaded Done log tasks' subtasks, read with their page (Astra 19):
     /// an archived row shows its checklist from its archived family.
-    private var doneLogChildren: [UUID: [TaskItem]] = [:]
+    private var doneLogChildren: [UUID: [TaskRecord]] = [:]
     private var doneLogQuery: String?
     /// The tag the loaded Done log pages were read for (T6).
     private var doneLogTag: TagPicks?
@@ -939,7 +939,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         DatePresentationEnvironment(calendar: services.calendar(), locale: services.locale)
     }
 
-    func rowModel(for task: TaskItem, match: String? = nil) -> TasksListRow {
+    func rowModel(for task: TaskRecord, match: String? = nil) -> TasksListRow {
         #if DEBUG
         rowProjectionBuildCount += 1
         #endif
@@ -977,15 +977,15 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     }
 
     /// The subtasks a row shows: an archived row's from its loaded family.
-    private func rowSubtasks(of task: TaskItem) -> [TaskItem] {
+    private func rowSubtasks(of task: TaskRecord) -> [TaskRecord] {
         if task.doneLoggedAt != nil {
             // Archived families are loaded with the page. Looking these up
             // in the live-family index needlessly builds all active tasks.
             return doneLogChildren[task.id] ?? []
-        } else if store.parent(of: task) != nil {
+        } else if store.parentRecord(of: task) != nil {
             return []
-        } else if store.task(withID: task.id) != nil {
-            return store.subtasks(of: task.id)
+        } else if store.record(withID: task.id) != nil {
+            return store.subtaskRecords(of: task.id)
         } else {
             // A Done log task: its family left the list with it.
             return doneLogChildren[task.id] ?? []
@@ -1129,7 +1129,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     }
     private var rowsBuiltOrder: [TasksTab: BuiltOrder] = [:]
     private struct CachedRowProjection {
-        let task: TaskItem
+        let task: TaskRecord
         let row: TasksListRow
         let match: String?
         let day: DueDay
@@ -1137,7 +1137,9 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         let noteOwnersRevision: UInt64
         let held: HeldPlace?
         let expanded: Bool
-        let childIDs: Set<UUID>
+        /// The subtasks the row was built from (its "1/3" count and its quick look), as values.
+        let children: [TaskRecord]
+        var childIDs: Set<UUID> { Set(children.map(\.id)) }
     }
     private var rowProjections: [TasksTab: [UUID: CachedRowProjection]] = [:]
     /// An old parent still needs invalidating when a child moves away.
@@ -1156,7 +1158,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
             guard let changedIDs else { rowsChangeUnknown.insert(tab); continue }
             var rows: Set<UUID> = []
             for id in changedIDs {
-                let parent = store.task(withID: id)?.parentID
+                let parent = store.record(withID: id)?.parentID
                 if parent == nil || snapshot.eligibleIDs.contains(id) { rows.insert(id) }
                 if let parent { rows.insert(parent) }
                 if let oldParent = rowProjectionParentByChild[tab]?[id] { rows.insert(oldParent) }
@@ -1167,8 +1169,14 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
 
     private func invalidateRowProjections(changedIDs: Set<UUID>?) {
         guard let changedIDs else {
-            rowProjections.removeAll()
-            rowProjectionParentByChild.removeAll()
+            // A full reload names no ids. A kept row is used again only while its task's record
+            // and its subtasks' records equal what it was built from (`projectedRow`), so a
+            // reload that changed nothing rebuilds no row. Rows of tasks no longer listed go.
+            for tab in Array(rowProjections.keys) {
+                for id in Array((rowProjections[tab] ?? [:]).keys) where store.listedRecord(withID: id) == nil {
+                    removeRowProjection(id, from: tab)
+                }
+            }
             return
         }
         guard !changedIDs.isEmpty else { return }
@@ -1176,29 +1184,29 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
             var affected = changedIDs
             for id in changedIDs {
                 if let oldParent = rowProjectionParentByChild[tab]?[id] { affected.insert(oldParent) }
-                if let newParent = store.task(withID: id)?.parentID { affected.insert(newParent) }
+                if let newParent = store.record(withID: id)?.parentID { affected.insert(newParent) }
             }
             for id in affected { removeRowProjection(id, from: tab) }
         }
     }
 
-    private func projectedRow(for task: TaskItem, tab: TasksTab, match: String?) -> TasksListRow {
+    private func projectedRow(for task: TaskRecord, tab: TasksTab, match: String?) -> TasksListRow {
         let day = today
         let environment = dateEnvironment
         let open = expanded.contains(task.id)
         let hold = held[task.id]
-        if let cached = rowProjections[tab]?[task.id], cached.task === task,
+        let children = rowSubtasks(of: task)
+        if let cached = rowProjections[tab]?[task.id], cached.task == task, cached.children == children,
            cached.match == match, cached.day == day, cached.environment == environment,
            cached.noteOwnersRevision == noteOwnersRevision, cached.held == hold, cached.expanded == open {
             return cached.row
         }
         let row = rowModel(for: task, match: match)
         removeRowProjection(task.id, from: tab)
-        let children = Set(rowSubtasks(of: task).map(\.id))
         rowProjections[tab, default: [:]][task.id] = CachedRowProjection(
             task: task, row: row, match: match, day: day, environment: environment,
-            noteOwnersRevision: noteOwnersRevision, held: hold, expanded: open, childIDs: children)
-        for child in children { rowProjectionParentByChild[tab, default: [:]][child] = task.id }
+            noteOwnersRevision: noteOwnersRevision, held: hold, expanded: open, children: children)
+        for child in children { rowProjectionParentByChild[tab, default: [:]][child.id] = task.id }
         return row
     }
     #if DEBUG
@@ -1366,7 +1374,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         guard !changed.isEmpty else { return nil }
         var replacements: [UUID: TasksListRow] = [:]
         for id in changed {
-            guard key.held[id] != nil, let task = store.task(withID: id), task.parentID == nil,
+            guard key.held[id] != nil, let task = store.record(withID: id), task.parentID == nil,
                   let was = old.rows.first(where: { $0.id == id }), was.due == task.dueDay,
                   old.dueTimes[id] == task.dueTimeMinutes else { return nil }
             let row = projectedRow(for: task, tab: tab, match: nil)
@@ -1411,7 +1419,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         // later day · No date, clocks first within each day, stable ties. Built
         // here, so only when the rows change (or the day does: `today` is
         // in the key). A folded group's rows are left out of the list.
-        let times = Dictionary(store.tasks.compactMap { task in task.dueTimeMinutes.map { (task.id, $0) } },
+        let times = Dictionary(store.shownRecords.compactMap { task in task.dueTimeMinutes.map { (task.id, $0) } },
                                uniquingKeysWith: { first, _ in first })
         // Backlog rows retain their dates (Accepted 2026-11-05). Now's
         // Today also shows for the next event alone.
@@ -1478,7 +1486,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     /// (manual order, newest change, id), so a row moved or restated on
     /// the first frame is where it will settle. `created`: tasks that go
     /// first in their state (made, or arriving from another state).
-    static func inSnapshotOrder(_ tasks: [TaskItem], scope: TaskScope, created: Set<UUID>) -> [TaskItem] {
+    static func inSnapshotOrder(_ tasks: [TaskRecord], scope: TaskScope, created: Set<UUID>) -> [TaskRecord] {
         let rank = Dictionary(uniqueKeysWithValues: scope.statuses.enumerated().map { ($1, $0) })
         return tasks.sorted { lhs, rhs in
             let left = rank[lhs.listedStatus] ?? Int.max, right = rank[rhs.listedStatus] ?? Int.max
@@ -1508,7 +1516,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         // their tasks, with the view and the search (all must match).
         let picks = tagPicks(on: tab)
         let day = today
-        let sections = store.snapshot(for: scope).sections
+        let sections = store.recordSnapshot(for: scope).sections
         // The tab's tasks as they will settle: the snapshot with the
         // acknowledged command applied (ack-latency-2). The first frame
         // goes through the same filters below as settled data, so it shows
@@ -1526,7 +1534,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
             // A new task, and a task changing state, go first in their
             // state, as the store places them.
             let arriving = Set(acknowledgedCreated.map(\.id)).union(acknowledgedRows.values.filter {
-                store.task(withID: $0.id)?.listedStatus != $0.listedStatus
+                store.record(withID: $0.id)?.listedStatus != $0.listedStatus
             }.map(\.id))
             universe = Self.inSnapshotOrder(universe, scope: scope, created: arriving)
         }
@@ -1538,12 +1546,12 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         let stayKey = TasksStayKey(view: view, picks: picks)
         var staying: Set<UUID> = filtering && filterStay[tab]?.key == stayKey ? filterStay[tab]?.ids ?? [] : []
         if filtering { staying.formUnion(acknowledgedCreated.map(\.id)) }
-        func sortedByStatus(_ items: [TaskItem]) -> [TaskItem] {
+        func sortedByStatus(_ items: [TaskRecord]) -> [TaskRecord] {
             scope.statuses.flatMap { status in
                 view.sorted(items.filter { $0.listedStatus == status })
             }
         }
-        var tasks: [TaskItem]
+        var tasks: [TaskRecord]
         if view.isDefault, query.isEmpty, picks.isEmpty {
             tasks = universe
         } else if !query.isEmpty {
@@ -1581,7 +1589,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
             // `builtRows` then puts every row held in this list back where it
             // was drawn, inside its date group. A task finished on Later has
             // left the backlog list: the held row is the task as it is now.
-            let heldTasks = Dictionary(holding.compactMap { id, _ in (tasks.first { $0.id == id } ?? store.task(withID: id)).map { (id, $0) } },
+            let heldTasks = Dictionary(holding.compactMap { id, _ in (tasks.first { $0.id == id } ?? store.record(withID: id)).map { (id, $0) } },
                                        uniquingKeysWith: { first, _ in first })
             tasks.removeAll { held[$0.id]?.tab == tab }
             var kept: [UUID] = []
@@ -1629,9 +1637,9 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     /// from Later" (review 24).
     var offersLater: Bool { !hasDoneToday && backlogCount > 0 }
 
-    var nowCount: Int { store.snapshot(for: .tasks).activeCount }
-    var backlogCount: Int { store.snapshot(for: .backlog).visibleCount }
-    var hasDoneToday: Bool { store.snapshot(for: .tasks).sections.contains { $0.status == .done } }
+    var nowCount: Int { store.recordSnapshot(for: .tasks).activeCount }
+    var backlogCount: Int { store.recordSnapshot(for: .backlog).visibleCount }
+    var hasDoneToday: Bool { store.recordSnapshot(for: .tasks).sections.contains { $0.status == .done } }
     /// "Completed today · N": the done rows no longer held in place.
     var completedTodayCount: Int { sections(for: .now).done.count }
 
@@ -1714,7 +1722,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     private func doneFilterHiddenCount() -> Int? {
         let picks = tagPicks
         guard !picks.isEmpty else { return nil }
-        let today = store.doneTodayTasks()
+        let today = store.doneTodayRecords()
         let hiddenToday = today.filter { !picks.matches($0.tags) }.count
         return hiddenToday + max(0, store.indexedDoneLogCount() - store.indexedDoneLogCount(tags: picks))
     }
@@ -1741,7 +1749,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
 
     private func buildDoneDays() -> [TasksDoneDay] {
         let query = doneSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-        let today = store.doneTodayTasks()
+        let today = store.doneTodayRecords()
         let picks = tagPicks
         let finished = (today.filter { store.matchesItemSearch($0, query: query) && picks.matches($0.tags) } + doneLogTasks)
         let calendar = services.calendar()
@@ -1790,7 +1798,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         let key = DoneCountKey(revision: store.revision, query: query, tag: tagPicks)
         if let doneCountCache, doneCountCache.key == key { return doneCountCache.count }
         let tag = tagPicks
-        let today = store.doneTodayTasks().filter { tag.matches($0.tags) }
+        let today = store.doneTodayRecords().filter { tag.matches($0.tags) }
         var count: (matches: Int, total: Int)?
         if doneLogFailure == nil {
             let logMatches = store.indexedDoneLogCount(matching: query, tags: tag)
@@ -1848,7 +1856,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         if same, refreshLoadedDoneLog(query: query, tag: tag) { return }
         let limit = same ? max(Self.doneLogPageSize, doneLogTasks.count) : Self.doneLogPageSize
         let page = IdleLatencyTrace.span("task_done_load") {
-            store.indexedDoneLogPage(limit: limit, matching: query, tags: tag)
+            store.indexedDoneLogRecordPage(limit: limit, matching: query, tags: tag)
         }
         IdleLatencyTrace.count("task_done_reads", page.tasks.count)
         if let failure = page.failure {
@@ -1894,7 +1902,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         for id in changed {
             if loadedIDs.contains(id) { touched.insert(id); continue }
             if let parent = doneLogParentByChild[id] { touched.insert(parent) }
-            if let listed = store.task(withID: id) {
+            if let listed = store.record(withID: id) {
                 if let parent = listed.parentID, loadedIDs.contains(parent) { touched.insert(parent) }
             } else {
                 unlisted.insert(id)
@@ -1912,9 +1920,9 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
             let parents = loaded.filter(touched.contains)
             // Every read comes before the first change. If one fails, nothing
             // is changed and the pages are read in full instead.
-            let read = store.doneLogTasks(withIDs: parents)
+            let read = store.doneLogRecords(withIDs: parents)
             guard read.failure == nil, read.tasks.count == parents.count else { return false }
-            let familyRead = store.doneLogFamilies(ofParents: parents)
+            let familyRead = store.doneLogFamilyRecords(ofParents: parents)
             guard familyRead.failure == nil else { return false }
             let families = familyRead.families
             let fresh = Dictionary(read.tasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -1980,10 +1988,10 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     private(set) var doneLogInPlaceMismatches: [String] = []
 
     private func checkDoneLogInPlace(query: String, tag: TagPicks) {
-        let page = store.indexedDoneLogPage(limit: doneLogTasks.count, matching: query, tags: tag)
+        let page = store.indexedDoneLogRecordPage(limit: doneLogTasks.count, matching: query, tags: tag)
         let full = page.tasks.sorted(by: TaskStore.doneLogOrder)
-        let families = store.doneLogSubtasks(ofParents: full.map(\.id))
-        func describe(_ task: TaskItem) -> String {
+        let families = store.doneLogSubtaskRecords(ofParents: full.map(\.id))
+        func describe(_ task: TaskRecord) -> String {
             "\(task.id) \(task.title) \(task.status) \(task.priority) \(task.tags) \(task.completedAt?.timeIntervalSince1970 ?? 0)"
         }
         if full.map(\.id) != doneLogTasks.map(\.id) {
@@ -2019,7 +2027,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     }
 
     func doneLogState() -> DoneLogState {
-        func describe(_ task: TaskItem) -> String {
+        func describe(_ task: TaskRecord) -> String {
             "\(task.id) \(task.title) \(task.status) \(task.priority) \(task.tags) \(task.completedAt?.timeIntervalSince1970 ?? 0)"
         }
         let days = doneDays().map { day in
@@ -2050,12 +2058,12 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
             loadDoneLogIfNeeded()
             guard doneLogHasMore, doneLogFailure == nil else { return }
         }
-        let page = store.indexedDoneLogPage(from: doneLogCursor, limit: limit, matching: doneLogQuery ?? "", tags: doneLogTag ?? .none)
+        let page = store.indexedDoneLogRecordPage(from: doneLogCursor, limit: limit, matching: doneLogQuery ?? "", tags: doneLogTag ?? .none)
         doneCountCache = nil
         // The indexed cursor supplies canonical IDs in completion order.
         // Existing families remain valid for this store revision.
         doneLogTasks.append(contentsOf: page.tasks)
-        let familyRead = store.doneLogFamilies(ofParents: page.tasks.map(\.id))
+        let familyRead = store.doneLogFamilyRecords(ofParents: page.tasks.map(\.id))
         if familyRead.failure != nil { refuseNextInPlaceUpdate() }
         let families = familyRead.families
         doneLogChildren.merge(families) { _, new in new }
@@ -2089,17 +2097,15 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     /// their families read in one go. Returns the family read's failure
     /// (reported; the rows show no checklist then, as on the trunk).
     @discardableResult
-    private func setDoneLog(_ tasks: [TaskItem]) -> String? {
+    private func setDoneLog(_ tasks: [TaskRecord]) -> String? {
         doneCountCache = nil
         doneLogTasks = tasks.sorted(by: TaskStore.doneLogOrder)
-        let familyRead = store.doneLogFamilies(ofParents: doneLogTasks.map(\.id))
+        let familyRead = store.doneLogFamilyRecords(ofParents: doneLogTasks.map(\.id))
         doneLogChildren = familyRead.families
         doneLogParentByChild = [:]
         for (parent, children) in doneLogChildren { for child in children { doneLogParentByChild[child.id] = parent } }
-        // Read in full, the rows are projected again: a read that replaced
-        // a family in the same objects must not reuse their old rows.
-        rowProjections[.done] = nil
-        rowProjectionParentByChild[.done] = nil
+        // The rows kept for these tasks are used again only while their records and their
+        // families' records equal what they were built from (`projectedRow`).
         return familyRead.failure
     }
 
@@ -2183,11 +2189,11 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         case .title?, .newSubtask?: return true
         case .paste?, nil: break
         }
-        if let id = editingTitleID, let task = store.listedTask(withID: id), titlePatch(for: task) != nil {
+        if let id = editingTitleID, let task = store.listedRecord(withID: id), titlePatch(for: task) != nil {
             return true
         }
         if subtaskRenameFailed { return true }
-        if let id = renamingSubtaskID, let task = store.task(withID: id) {
+        if let id = renamingSubtaskID, let task = store.record(withID: id) {
             let draft = subtaskRename.trimmingCharacters(in: .whitespacesAndNewlines)
             if !draft.isEmpty, draft != task.title { return true }
         }
@@ -2440,13 +2446,13 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     /// scrolled into view and focused.
     @discardableResult
     func show(_ id: UUID) -> ShowOutcome {
-        guard let found = store.listedTask(withID: id) else { return .missing }
+        guard let found = store.listedRecord(withID: id) else { return .missing }
         pagerSwipe.cancel()
         // A subtask shows in its parent's quick look (live) or its parent's
         // details (in the Done log).
-        let parent = found.parentID.flatMap { store.listedTask(withID: $0) }
+        let parent = found.parentID.flatMap { store.listedRecord(withID: $0) }
         let task = parent ?? found
-        let archived = store.task(withID: task.id) == nil
+        let archived = store.record(withID: task.id) == nil
         // The owner's panel design: a task finished today lives in Done too.
         let finishedToday = !archived && task.status == .done && held[task.id] == nil
         let target: TasksTab = task.listedStatus == .backlog ? .backlog : (archived || finishedToday ? .done : .now)
@@ -2500,7 +2506,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     /// Opens the folded Done day that holds `id` (a `show`).
     private func unfoldDoneDay(of id: UUID) {
         guard !folded(on: .done).isEmpty,
-              let task = store.listedTask(withID: id), let finished = task.completedAt ?? Optional(task.updatedAt) else { return }
+              let task = store.listedRecord(withID: id), let finished = task.completedAt ?? Optional(task.updatedAt) else { return }
         let key = TasksPanelDesign.GroupKind.finished(services.calendar().startOfDay(for: finished)).key
         if folded(on: .done).contains(key) { toggleGroup(key, on: .done) }
     }
@@ -2543,7 +2549,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     /// finished now; one still out of reach keeps paging towards it.
     private func resumePendingReveal() {
         guard let id = pendingReveal else { return }
-        guard store.listedTask(withID: id) != nil, tab == .done else {
+        guard store.listedRecord(withID: id) != nil, tab == .done else {
             pendingReveal = nil
             return
         }
@@ -2724,17 +2730,17 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
                                        renamingSubtaskID, renamingSubtaskParentID].compactMap { $0 })
         if let changedIDs, watched.isDisjoint(with: changedIDs) { return }
 
-        let listed: [UUID: TaskItem]
+        let listed: [UUID: TaskRecord]
         if tab == .done {
             let relevant = changedIDs.map { watched.intersection($0) } ?? watched
-            guard let found = store.listedTasks(withIDs: relevant) else { return }
+            guard let found = store.listedRecords(withIDs: relevant) else { return }
             listed = found
         } else {
             listed = [:]
         }
         let live = { (id: UUID) in
             if let changedIDs, !changedIDs.contains(id) { return true }
-            return self.tab == .done ? listed[id] != nil : self.store.task(withID: id) != nil
+            return self.tab == .done ? listed[id] != nil : self.store.record(withID: id) != nil
         }
         let keptSelection = selection.filter(live)
         if keptSelection != selection { selection = keptSelection }
@@ -2752,7 +2758,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         if let editingTitleID, !hasRow(editingTitleID) { cancelEditing() }
         if let newSubtaskParentID, !hasRow(newSubtaskParentID) { cancelEditing() }
         if let id = renamingSubtaskID {
-            let parent = store.task(withID: id)?.parentID
+            let parent = store.record(withID: id)?.parentID
             let hasOwner = parent.map { $0 == renamingSubtaskParentID && hasRow($0) } ?? false
             if !hasOwner { cancelSubtaskRename() }
         }
@@ -2763,30 +2769,16 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     /// The page's immediate, read-only projection of a pending command.
     /// Durable edits and Undo still go through the original command layer,
     /// after a chance to paint. A second command forces settlement first.
-    private static func acknowledgementCopy(_ task: TaskItem) -> TaskItem {
-        let copy = TaskItem(id: task.id, title: task.title, status: task.status, priority: task.priority,
-                            createdAt: task.createdAt, updatedAt: task.updatedAt,
-                            completedAt: task.completedAt, manualOrder: task.manualOrder, parentID: task.parentID)
-        copy.tagsRaw = task.tagsRaw
-        copy.dueDayRaw = task.dueDayRaw
-        copy.dueTimeMinutesRaw = task.dueTimeMinutesRaw
-        copy.imageReferencesData = task.imageReferencesData
-        copy.doneLoggedAt = task.doneLoggedAt
-        copy.completedFromRaw = task.completedFromRaw
-        copy.completedFromOrder = task.completedFromOrder
-        copy.listOrderVersion = task.listOrderVersion
-        return copy
-    }
-
     func acknowledgeCommand(_ ids: [UUID], deleting: Bool = false,
-                            preview: (TaskItem) -> Void = { _ in },
+                            preview: (inout TaskRecord) -> Void = { _ in },
                             command: @escaping () -> CommandOutcome,
                             settled: @escaping (CommandOutcome) -> Void) {
         settlePendingCompletionAcknowledgements()
-        var proposed: [UUID: TaskItem] = [:]
-        for task in ids.compactMap({ store.listedTask(withID: $0) }) {
-            let copy = Self.acknowledgementCopy(task)
-            preview(copy)
+        var proposed: [UUID: TaskRecord] = [:]
+        for task in ids.compactMap({ store.listedRecord(withID: $0) }) {
+            // A changed copy of the record: a value, shown until the command settles.
+            var copy = task
+            preview(&copy)
             proposed[task.id] = copy
         }
         guard !proposed.isEmpty else { settled(command()); return }
@@ -2840,7 +2832,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
 
     func toggleDoneAcknowledged(_ ids: [UUID], settled: @escaping (CommandOutcome) -> Void) {
         _ = settlePendingTaskAcknowledgement()
-        let tasks = ids.compactMap { store.listedTask(withID: $0) }
+        let tasks = ids.compactMap { store.listedRecord(withID: $0) }
         let reopening = !tasks.isEmpty && tasks.allSatisfy { $0.status == .done }
         if !reopening, tab != .done {
             let visible = rows(for: tab)
@@ -2898,7 +2890,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
 
     func toggleWorkingAcknowledged(_ ids: [UUID], settled: @escaping (CommandOutcome) -> Void) {
         _ = settlePendingTaskAcknowledgement()
-        let tasks = ids.compactMap { store.task(withID: $0) }
+        let tasks = ids.compactMap { store.record(withID: $0) }
         let target: TaskStatus = !tasks.isEmpty && tasks.allSatisfy { $0.status == .inProgress } ? .todo : .inProgress
         acknowledgeCommand(ids, preview: { $0.status = target },
                            command: { [self] in toggleWorking(ids) }, settled: settled)
@@ -2909,7 +2901,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     /// editor with exactly what was submitted and its existing Retry line.
     func commitTitleAcknowledged(settled: @escaping (Bool) -> Void = { _ in }) -> Bool {
         _ = settlePendingTaskAcknowledgement()
-        guard let id = editingTitleID, let task = store.listedTask(withID: id),
+        guard let id = editingTitleID, let task = store.listedRecord(withID: id),
               let patch = titlePatch(for: task) else { return commitTitle() }
         let input = titleEdit
         editingTitleID = nil
@@ -2931,11 +2923,11 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     /// frame and its eventual all-or-nothing task+writing save. The preview
     /// never enters the physical store or Undo history.
     @discardableResult
-    func createAcknowledged(_ draft: TaskDraft, save: @escaping (UUID) -> TaskItem?,
-                            settled: @escaping (TaskItem?) -> Void) -> UUID {
+    func createAcknowledged<Created>(_ draft: TaskDraft, save: @escaping (UUID) -> Created?,
+                                     settled: @escaping (Created?) -> Void) -> UUID {
         settlePendingCompletionAcknowledgements()
         let id = UUID()
-        let copy = TaskItem(id: id, title: draft.title, status: draft.status, priority: draft.priority)
+        var copy = TaskRecord(id: id, title: draft.title, status: draft.status, priority: draft.priority)
         copy.tags = draft.tags
         copy.dueDay = draft.dueDay
         copy.dueTimeMinutes = draft.dueTimeMinutes
@@ -2965,7 +2957,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     func toggleDone(_ id: UUID) -> CommandOutcome {
         IdleLatencyTrace.span("task_toggle") {
             settlePendingCompletionAcknowledgements()
-            guard let task = store.listedTask(withID: id) else { return .failed(.taskGone) }
+            guard let task = store.listedRecord(withID: id) else { return .failed(.taskGone) }
             return task.status == .done ? reopen(id) : complete(id)
         }
     }
@@ -2976,7 +2968,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     func toggleDone(_ ids: [UUID]) -> CommandOutcome {
         IdleLatencyTrace.span("task_toggle") {
             settlePendingCompletionAcknowledgements()
-            let tasks = ids.compactMap { store.listedTask(withID: $0) }
+            let tasks = ids.compactMap { store.listedRecord(withID: $0) }
             let reopeningAll = !tasks.isEmpty && tasks.allSatisfy { $0.status == .done }
             let outcome: CommandOutcome
             if reopeningAll {
@@ -3002,7 +2994,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     @discardableResult
     func toggleWorking(_ ids: [UUID]) -> CommandOutcome {
         settlePendingCompletionAcknowledgements()
-        let tasks = ids.compactMap { store.task(withID: $0) }
+        let tasks = ids.compactMap { store.record(withID: $0) }
         guard !tasks.isEmpty else { return ids.isEmpty ? .applied : .failed(.taskGone) }
         let target: TaskStatus = tasks.allSatisfy { $0.status == .inProgress } ? .todo : .inProgress
         return setStatus(target, for: tasks.map(\.id))
@@ -3014,7 +3006,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     @discardableResult
     func complete(_ id: UUID) -> CommandOutcome {
         settlePendingCompletionAcknowledgements()
-        guard let task = store.task(withID: id) else { return .failed(.taskGone) }
+        guard let task = store.record(withID: id) else { return .failed(.taskGone) }
         guard task.status != .done else { return .applied }
         let holdTab: TasksTab? = tab == .done ? nil : tab
         let index = holdTab.flatMap { holdTab in rows(for: holdTab).firstIndex { $0.id == id } }
@@ -3030,7 +3022,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     }
 
     func completeAcknowledged(_ id: UUID, settled: @escaping (CommandOutcome) -> Void) {
-        guard let task = store.task(withID: id) else { settled(.failed(.taskGone)); return }
+        guard let task = store.record(withID: id) else { settled(.failed(.taskGone)); return }
         guard task.status != .done else { settled(.applied); return }
         guard !completingAfterAcknowledgement.contains(where: { $0.id == id }) else { return }
         let holdTab: TasksTab? = tab == .done ? nil : tab
@@ -3150,7 +3142,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
             if outcome.isApplied { pruneInvisibleSelection(on: tab) }
             return outcome
         }
-        let loggedOrDone = ids.filter { store.task(withID: $0)?.status == .done || store.task(withID: $0) == nil }
+        let loggedOrDone = ids.filter { store.record(withID: $0)?.status == .done || store.record(withID: $0) == nil }
         if loggedOrDone == ids, status == .todo {
             return restoreToNow(ids)
         }
@@ -3170,7 +3162,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     @discardableResult
     func setPriority(_ priority: TaskPriority, for ids: [UUID]) -> CommandOutcome {
         settlePendingCompletionAcknowledgements()
-        let changing = ids.filter { store.listedTask(withID: $0).map { $0.priority != priority } == true }
+        let changing = ids.filter { store.listedRecord(withID: $0).map { $0.priority != priority } == true }
         guard !changing.isEmpty else { return .applied }
         let outcome = reachesDoneLog(changing)
             ? library.updateListedTasks(changing, priority: priority)
@@ -3189,7 +3181,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     @discardableResult
     func moveToBacklog(_ ids: [UUID]) -> CommandOutcome {
         settlePendingCompletionAcknowledgements()
-        let movable = ids.filter { store.task(withID: $0).map { $0.listedStatus != .backlog } == true }
+        let movable = ids.filter { store.record(withID: $0).map { $0.listedStatus != .backlog } == true }
         guard !movable.isEmpty else { return .applied }
         let succeeded = movable.count == 1
             ? library.updateTask(movable[0], status: .backlog, allowingUnfinishedSubtasks: true)
@@ -3205,7 +3197,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     @discardableResult
     func moveToNow(_ ids: [UUID]) -> CommandOutcome {
         settlePendingCompletionAcknowledgements()
-        let movable = ids.filter { store.task(withID: $0)?.listedStatus == .backlog }
+        let movable = ids.filter { store.record(withID: $0)?.listedStatus == .backlog }
         guard !movable.isEmpty else { return .applied }
         let succeeded = movable.count == 1
             ? library.updateTask(movable[0], status: .todo)
@@ -3250,9 +3242,9 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         settlePendingCompletionAcknowledgements()
         // Done's rows too (round 10): a Done log task goes to Recently
         // Deleted with its family, and Undo puts it back in the log.
-        let live = ids.filter { store.listedTask(withID: $0) != nil }
+        let live = ids.filter { store.listedRecord(withID: $0) != nil }
         guard !live.isEmpty else { return .failed(.taskGone) }
-        let title = live.count == 1 ? store.listedTask(withID: live[0])?.title : nil
+        let title = live.count == 1 ? store.listedRecord(withID: live[0])?.title : nil
         let archived = reachesDoneLog(live)
         let outcome = archived ? library.deleteListedTasks(live) : library.deleteTasks(live)
         guard outcome.isApplied else { return outcome }
@@ -3282,8 +3274,8 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     @discardableResult
     func moveBy(_ id: UUID, offset: Int) -> CommandOutcome {
         settlePendingCompletionAcknowledgements()
-        guard let task = store.task(withID: id) else { return .failed(.taskGone) }
-        let group = store.orderGroup(of: task)
+        guard let task = store.record(withID: id) else { return .failed(.taskGone) }
+        let group = store.orderGroupRecords(of: task)
         guard let index = group.firstIndex(where: { $0.id == id }) else { return .failed(.taskGone) }
         let destination = index + offset
         guard group.indices.contains(destination) else { return .applied }
@@ -3306,7 +3298,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     func beginEditingTitle(_ id: UUID) {
         settlePendingCompletionAcknowledgements()
         // A Done log task's title too (round 10: Done's Edit Title).
-        guard let task = store.listedTask(withID: id), editingTitleID != id else { return }
+        guard let task = store.listedRecord(withID: id), editingTitleID != id else { return }
         // Another editor's changes are saved first (review 2).
         guard finishEditing() else { return }
         // The words the title already has stay words: only shorthand typed
@@ -3327,19 +3319,19 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     func commitTitle() -> Bool {
         settlePendingCompletionAcknowledgements()
         guard let id = editingTitleID else { return true }
-        guard let task = store.listedTask(withID: id), let patch = titlePatch(for: task) else {
+        guard let task = store.listedRecord(withID: id), let patch = titlePatch(for: task) else {
             editingTitleID = nil
             clearFailure(.title(id))
             return true
         }
-        let saved = store.task(withID: id) == nil
+        let saved = store.record(withID: id) == nil
             ? library.updateListedTasks([id], title: patch.title, priority: patch.priority, tags: patch.tags,
                                         dueDay: patch.dueDay.map { .some($0) },
                                         dueTimeMinutes: patch.dueTimeMinutes.map { .some($0) })
             : library.updateTask(id, title: patch.title, priority: patch.priority, tags: patch.tags,
                                  dueDay: patch.dueDay.map { .some($0) },
                                         dueTimeMinutes: patch.dueTimeMinutes.map { .some($0) })
-        if store.task(withID: id) == nil { reloadDoneLogAfterEdit() }
+        if store.record(withID: id) == nil { reloadDoneLogAfterEdit() }
         guard saved.isApplied else {
             failedSave = .title(id)
             return false
@@ -3363,7 +3355,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         var priority: TaskPriority?
     }
 
-    func titlePatch(for task: TaskItem) -> TitlePatch? {
+    func titlePatch(for task: TaskRecord) -> TitlePatch? {
         let parts = titleEdit.parts(parser: parser, existingDay: task.dueDay)
         let title = TaskDraftBuilder.collapsed(parts.title)
         var patch = TitlePatch()
@@ -3405,7 +3397,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
             }
             // Likewise a subtask being renamed here: a failed save keeps
             // the quick look open with the text and Retry (round 10b).
-            if let renaming = renamingSubtaskID, store.task(withID: renaming)?.parentID == id {
+            if let renaming = renamingSubtaskID, store.record(withID: renaming)?.parentID == id {
                 guard commitSubtaskRename() else { return }
             }
             expanded.remove(id)
@@ -3420,15 +3412,15 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     /// pointer. New ones join at the end; closing it lets the order settle.
     private var quickLookOrder: [UUID: [UUID]] = [:]
 
-    func quickLookSubtasks(of id: UUID, _ subtasks: [TaskItem]) -> [TaskItem] {
+    func quickLookSubtasks(of id: UUID, _ subtasks: [TaskRecord]) -> [TaskRecord] {
         guard let order = quickLookOrder[id] else {
             quickLookOrder[id] = subtasks.map(\.id)
             return subtasks
         }
         let ranks = Dictionary(order.enumerated().lazy.map { ($0.element, $0.offset) },
                                uniquingKeysWith: { first, _ in first })
-        var known: [(rank: Int, offset: Int, item: TaskItem)] = []
-        var new: [TaskItem] = []
+        var known: [(rank: Int, offset: Int, item: TaskRecord)] = []
+        var new: [TaskRecord] = []
         for (offset, item) in subtasks.enumerated() {
             if let rank = ranks[item.id] {
                 known.append((rank, offset, item))
@@ -3468,17 +3460,17 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         settlePendingCompletionAcknowledgements()
         if let parent = newSubtaskParentID {
             guard newSubtaskTitle.isEmpty else { return false }
-            let previous = quickLookSubtasks(of: parent, store.subtasks(of: parent)).last?.id
+            let previous = quickLookSubtasks(of: parent, store.subtaskRecords(of: parent)).last?.id
             newSubtaskParentID = nil
             if let previous { beginRenamingSubtask(previous) }
             library.undo.record(UndoStep(name: String(localized: "Remove empty subtask"), undoOutcome: { [weak self] in
-                guard let self, self.store.task(withID: parent) != nil else { return .obsolete }
+                guard let self, self.store.record(withID: parent) != nil else { return .obsolete }
                 guard self.canRestoreEmptySubtaskLine else { return .failed }
                 self.cancelEditing()
                 self.beginAddingSubtask(to: parent)
                 return .applied
             }, redoOutcome: { [weak self] in
-                guard let self, self.store.task(withID: parent) != nil else { return .obsolete }
+                guard let self, self.store.record(withID: parent) != nil else { return .obsolete }
                 guard self.canRestoreEmptySubtaskLine else { return .failed }
                 self.cancelEditing()
                 if let previous { self.beginRenamingSubtask(previous) }
@@ -3487,8 +3479,8 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
             return true
         }
         guard let id = renamingSubtaskID, subtaskRename.isEmpty,
-              let parent = store.task(withID: id)?.parentID else { return false }
-        let siblings = quickLookSubtasks(of: parent, store.subtasks(of: parent))
+              let parent = store.record(withID: id)?.parentID else { return false }
+        let siblings = quickLookSubtasks(of: parent, store.subtaskRecords(of: parent))
         let previous = siblings.firstIndex(where: { $0.id == id }).flatMap { $0 > 0 ? siblings[$0 - 1].id : nil }
         guard deleteSubtask(id).isApplied else { return false }
         if let previous { beginRenamingSubtask(previous) }
@@ -3500,7 +3492,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     /// first; a direct page Undo also preserves that draft and its history.
     private var canRestoreEmptySubtaskLine: Bool {
         if hasUnsavedEdit { return false }
-        if let id = renamingSubtaskID, subtaskRename != store.task(withID: id)?.title { return false }
+        if let id = renamingSubtaskID, subtaskRename != store.record(withID: id)?.title { return false }
         return newSubtaskTitle.isEmpty
     }
 
@@ -3538,7 +3530,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     @discardableResult
     func toggleSubtask(_ id: UUID) -> CommandOutcome {
         settlePendingCompletionAcknowledgements()
-        guard let task = store.task(withID: id) else { return .failed(.taskGone) }
+        guard let task = store.record(withID: id) else { return .failed(.taskGone) }
         let isDone = task.status == .done
         return AtticSounds.play(isDone ? .undone : .done, after: library.updateTask(id, status: isDone ? .todo : .done))
     }
@@ -3697,7 +3689,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         if outcome.isApplied {
             // Undo may restore a still-held completed row. Show its genuine
             // status immediately instead of keeping a false checked tick.
-            for id in Array(held.keys) where store.task(withID: id)?.status != .done { cancelHold(id) }
+            for id in Array(held.keys) where store.record(withID: id)?.status != .done { cancelHold(id) }
             dismissToast()
             reloadDoneLogAfterChange()
             pruneInvisibleSelection(on: tab)
@@ -3799,7 +3791,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     /// kept. A task in the lists has nothing to open (its files show as
     /// its tiles; Accepted 2026-11-01 "Task rows: no paperclip count").
     func openPage(_ id: UUID) {
-        guard store.task(withID: id) == nil, store.listedTask(withID: id) != nil else { return }
+        guard store.record(withID: id) == nil, store.listedRecord(withID: id) != nil else { return }
         doneDetailID = id
     }
 
@@ -3826,7 +3818,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
 
     /// A finished task's metadata line for its details (L6): the due date
     /// in the row's words, the priority with its mark, then its tags.
-    func doneMetadata(for task: TaskItem) -> String? {
+    func doneMetadata(for task: TaskRecord) -> String? {
         var parts: [String] = []
         if let day = task.dueDay {
             parts.append(String(localized: "Due \(dueText(day))"))
@@ -3841,12 +3833,12 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     }
 
     func doneDetail(for id: UUID) -> DoneDetail? {
-        guard let task = store.listedTask(withID: id) else { return nil }
+        guard let task = store.listedRecord(withID: id) else { return nil }
         let calendar = services.calendar()
         let finished = task.completedAt.map {
             String(localized: "Finished \(TaskRowPresentation.doneDayTitle($0, today: services.now(), calendar: calendar, locale: services.locale))")
         } ?? String(localized: "Finished")
-        let children = store.task(withID: id) != nil ? store.subtasks(of: id) : (doneLogChildren[id] ?? store.doneLogSubtasks(of: id))
+        let children = store.record(withID: id) != nil ? store.subtaskRecords(of: id) : (doneLogChildren[id] ?? store.doneLogSubtaskRecords(of: id))
         return DoneDetail(
             title: task.title,
             finished: finished,

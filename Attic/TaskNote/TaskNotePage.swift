@@ -724,7 +724,7 @@ struct TaskNotePage: View {
         if let remove = controller.removeFromTasks {
             commands += TaskNoteConversion.commands(taskID: presenter.taskID,
                 hasWriting: TaskNoteConversion.hasWriting(presenter.taskID, in: ModelContext(model.store.container)),
-                isSubtask: model.store.listedTask(withID: presenter.taskID)?.parentID != nil,
+                isSubtask: model.store.listedRecord(withID: presenter.taskID)?.parentID != nil,
                 add: {}, remove: { remove(presenter.taskID) })
         }
         commands.append(contentsOf: placementCommands(startsSection: !commands.isEmpty))
@@ -761,7 +761,7 @@ struct TaskNotePage: View {
         if let remove = controller.removeFromTasks {
             commands += TaskNoteConversion.commands(taskID: presenter.taskID,
                 hasWriting: TaskNoteConversion.hasWriting(presenter.taskID, in: ModelContext(model.store.container)),
-                isSubtask: model.store.listedTask(withID: presenter.taskID)?.parentID != nil,
+                isSubtask: model.store.listedRecord(withID: presenter.taskID)?.parentID != nil,
                 add: {}, remove: { remove(presenter.taskID) })
         }
         commands.append(contentsOf: placementCommands(startsSection: true))

@@ -1,0 +1,136 @@
+import Foundation
+import SwiftData
+
+/// What the pages read: tasks as values (`TaskRecord`), by id. Nothing here hands out a model.
+/// The shown lists and families come from `recordIndex`, which reads values only, so a view body
+/// may call them. The Done log and Recently Deleted reads fetch as before and return the records
+/// of what they read; they are for handlers and loads, never for a body.
+extension TaskStore {
+    // MARK: Shown tasks
+
+    /// A shown task (not deleted, not in the Done log).
+    func record(withID id: UUID) -> TaskRecord? { recordIndex.record(withID: id) }
+
+    /// A task wherever it is listed: shown, or in the Done log (never one in Recently Deleted).
+    /// The same answer as `listedTask(withID:)`, from the records, with no read.
+    func listedRecord(withID id: UUID) -> TaskRecord? { recordIndex.listedRecord(withID: id) }
+
+    /// The listed ones among `ids`. Optional as `listedTasks(withIDs:)` is, so its callers keep
+    /// their shape; the records need no read, so this never fails.
+    func listedRecords(withIDs ids: Set<UUID>) -> [UUID: TaskRecord]? {
+        var found: [UUID: TaskRecord] = [:]
+        for id in ids {
+            if let record = recordIndex.listedRecord(withID: id) { found[id] = record }
+        }
+        return found
+    }
+
+    /// Every shown task, subtasks included, in no particular order.
+    var shownRecords: [TaskRecord] { Array(recordIndex.shown.values) }
+
+    /// Invalid and orphaned links remain visible as roots, as with `parent(of:)`.
+    func parentRecord(of record: TaskRecord) -> TaskRecord? { recordIndex.parent(of: record) }
+
+    /// The family's children in display order: unfinished first, then manual order, then creation.
+    func subtaskRecords(of parentID: UUID) -> [TaskRecord] { recordIndex.children(of: parentID) }
+
+    func hasSubtaskRecords(_ parentID: UUID) -> Bool { recordIndex.hasChildren(parentID) }
+
+    func recordSnapshot(for scope: TaskScope) -> TaskRecordScopeSnapshot { recordIndex.snapshot(for: scope) }
+
+    /// The finished, not yet logged top-level tasks (`doneTodayTasks()` on records).
+    func doneTodayRecords() -> [TaskRecord] { recordIndex.doneToday() }
+
+    /// `openItemSearchCount(for:matching:tags:)` on records.
+    func openItemRecordCount(for scope: TaskScope, matching query: String, tags: TagPicks) -> Int {
+        let statuses = scope.countedStatuses
+        return recordIndex.roots.reduce(into: 0) { count, record in
+            guard statuses.contains(record.listedStatus),
+                  tags.isEmpty || tags.matches(record.tags),
+                  matchesItemSearch(record, query: query) else { return }
+            count += 1
+        }
+    }
+
+    /// `attachmentOwnerID(for:)` on records.
+    func attachmentOwnerRecordID(for taskID: UUID) -> UUID? {
+        guard let record = record(withID: taskID) else { return nil }
+        guard let parentID = record.parentID else { return record.id }
+        return parentRecord(of: record) != nil ? parentID : nil
+    }
+
+    /// `orderGroup(of:)` on records.
+    func orderGroupRecords(of record: TaskRecord) -> [TaskRecord] {
+        (record.parentID.flatMap { parentRecord(of: record) != nil ? subtaskRecords(of: $0) : nil }
+            ?? recordIndex.ordered(for: record.listedStatus))
+            .filter { $0.parentID == record.parentID && $0.listedStatus == record.listedStatus }
+    }
+
+    /// `moveTargets(forSubtask:)` on records.
+    func moveTargetRecords(forSubtask id: UUID) -> [TaskRecord] {
+        guard let record = record(withID: id), let parentID = record.parentID, parentRecord(of: record) != nil else { return [] }
+        return [TaskStatus.inProgress, .todo, .backlog].flatMap { status in
+            recordIndex.ordered(for: status).filter { $0.parentID == nil && $0.id != parentID && $0.id != id }
+        }
+    }
+
+    /// The Done log's order (`doneLogOrder` on records).
+    static func doneLogOrder(_ lhs: TaskRecord, _ rhs: TaskRecord) -> Bool {
+        let left = lhs.completedAt ?? lhs.updatedAt
+        let right = rhs.completedAt ?? rhs.updatedAt
+        if left != right { return left > right }
+        if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
+        return lhs.id.uuidString < rhs.id.uuidString
+    }
+
+    // MARK: The Done log and Recently Deleted (reads; not for a body)
+
+    struct DoneLogRecordPage {
+        var tasks: [TaskRecord]
+        var next: DoneLogCursor
+        var hasMore: Bool
+        var failure: String?
+    }
+
+    func indexedDoneLogRecordPage(from cursor: DoneLogCursor = DoneLogCursor(), limit: Int,
+                                  matching query: String = "", tags: TagPicks = .none) -> DoneLogRecordPage {
+        let page = indexedDoneLogPage(from: cursor, limit: limit, matching: query, tags: tags)
+        return DoneLogRecordPage(tasks: records(of: page.tasks), next: page.next, hasMore: page.hasMore, failure: page.failure)
+    }
+
+    func doneLogRecords(withIDs ids: [UUID]) -> (tasks: [TaskRecord], failure: String?) {
+        let read = doneLogTasks(withIDs: ids)
+        return (records(of: read.tasks), read.failure)
+    }
+
+    func doneLogFamilyRecords(ofParents parentIDs: [UUID]) -> (families: [UUID: [TaskRecord]], failure: String?) {
+        let read = doneLogFamilies(ofParents: parentIDs)
+        return (read.families.mapValues { records(of: $0) }, read.failure)
+    }
+
+    func doneLogSubtaskRecords(ofParents parentIDs: [UUID]) -> [UUID: [TaskRecord]] {
+        doneLogFamilyRecords(ofParents: parentIDs).families
+    }
+
+    func doneLogSubtaskRecords(of parentID: UUID) -> [TaskRecord] {
+        records(of: doneLogSubtasks(of: parentID))
+    }
+
+    /// A listed task's subtasks: a shown family's from the records, a Done-log family's from the
+    /// log (`readListedSubtasks(of:)`).
+    func readListedSubtaskRecords(of parentID: UUID) throws -> [TaskRecord] {
+        if record(withID: parentID) != nil { return subtaskRecords(of: parentID) }
+        return records(of: try readListedSubtasks(of: parentID))
+    }
+
+    func deletedFamilyRecords(rootID: UUID) -> (root: TaskRecord, subtasks: [TaskRecord])? {
+        guard let family = deletedFamily(rootID: rootID) else { return nil }
+        return (TaskRecord(family.root), records(of: family.subtasks))
+    }
+
+    /// The records of rows just read. A row the index already holds unchanged reuses its decoded
+    /// attachment list.
+    private func records(of tasks: [TaskItem]) -> [TaskRecord] {
+        tasks.map { TaskRecord($0, replacing: recordIndex.listedRecord(withID: $0.id)) }
+    }
+}
