@@ -184,34 +184,98 @@ final class NotesLibraryModel: ObservableObject {
     /// Every tag, most recently edited first, for the store revision it was read at.
     private var recentTagsCache: (revision: UInt64, taskMetadata: [UUID: TaskMetadata], tags: [String])?
 
+    /// What the rows and their commands show of a note's owner task, as values read in one fetch
+    /// when a task or the set of owners changes. No view body reads a `TaskItem`.
     private struct TaskMetadata: Equatable {
         let title: String
         let tags: [String]
         let state: AtticTaskState
+        /// The shown row of the task is not deleted (what `TaskStore.listedTask(withID:)` finds).
+        let isListed: Bool
+        let isSubtask: Bool
+        /// Every stored row of the task is a root and not deleted: the first rule of
+        /// `TaskNoteConversion.hasWriting`.
+        let isLiveRoot: Bool
     }
     private var taskMetadata: [UUID: TaskMetadata] = [:]
     private(set) var taskMetadataFetchCount = 0
     private weak var taskStore: TaskStore?
+    private weak var controller: NotesPageController?
     private var taskSubscription: AnyCancellable?
     private var taskRevision: UInt64 = 0
     private var taskMetadataKey: (revision: UInt64, owners: Set<UUID>)?
+    /// The last owner read failed, so `taskMetadata` says nothing about the owners.
+    private var taskMetadataUnread = false
+    /// Each presented note's owner task, and the set of them, for the note revision read.
+    private var noteOwners: (revision: UInt64, byNote: [UUID: UUID], owners: Set<UUID>)?
 
-    private func readTaskMetadata(_ store: NoteStore) -> [UUID: TaskMetadata] {
-        let owners = Set(store.notes.compactMap(\.taskID))
-        let revision = taskStore == nil ? store.revision : taskRevision
+    /// The owner tasks of the presented notes at a note revision, from the store's records. A plain
+    /// commit (`changed`) re-reads only its notes; anything else reads every record once.
+    /// - Returns: the owners, and whether the set differs from the one known before.
+    private func ownerTasks(_ store: NoteStore, noteRevision: UInt64, changed: Set<UUID>? = nil) -> (owners: Set<UUID>, moved: Bool) {
+        if let known = noteOwners, known.revision == noteRevision { return (known.owners, false) }
+        if var known = noteOwners, let changed, known.revision &+ 1 == noteRevision {
+            var touched = false
+            for id in changed {
+                let owner = store.record(withID: id)?.taskID
+                if known.byNote[id] != owner { known.byNote[id] = owner; touched = true }
+            }
+            let owners = touched ? Set(known.byNote.values) : known.owners
+            let moved = touched && owners != known.owners
+            noteOwners = (noteRevision, known.byNote, owners)
+            return (owners, moved)
+        }
+        var byNote: [UUID: UUID] = [:]
+        for record in store.records.values { if let owner = record.taskID { byNote[record.id] = owner } }
+        let owners = Set(byNote.values)
+        let moved = noteOwners?.owners != owners
+        noteOwners = (noteRevision, byNote, owners)
+        return (owners, moved)
+    }
+
+    /// The owner tasks' values for the current task revision and owners: kept, or read in one fetch.
+    /// `noteRevision` is given by the note store's own publish, where `store.revision` is still old.
+    private func readTaskMetadata(_ store: NoteStore, noteRevision: UInt64? = nil) -> [UUID: TaskMetadata] {
+        let noteRevision = noteRevision ?? store.revision
+        let owners = ownerTasks(store, noteRevision: noteRevision).owners
+        let revision = taskStore == nil ? noteRevision : taskRevision
         if let key = taskMetadataKey, key.revision == revision, key.owners == owners { return taskMetadata }
         taskMetadataKey = (revision, owners)
+        taskMetadataUnread = false
         let ids = Array(owners)
         guard !ids.isEmpty else { return [:] }
         taskMetadataFetchCount += 1
         let context = ModelContext(store.container)
-        let rows = (try? context.fetch(FetchDescriptor<TaskItem>(predicate: #Predicate { ids.contains($0.id) }))) ?? []
+        guard let rows = try? context.fetch(FetchDescriptor<TaskItem>(predicate: #Predicate { ids.contains($0.id) })) else {
+            taskMetadataUnread = true
+            return [:]
+        }
+        var unsettled = Set<UUID>()
+        for row in rows where row.parentID != nil || row.deletedAt != nil { unsettled.insert(row.id) }
         return Dictionary(uniqueKeysWithValues: TaskStore.canonicalReplicas(from: rows).map {
-            ($0.id, TaskMetadata(title: $0.title, tags: $0.tags, state: TaskRowPresentation.state($0.status)))
+            ($0.id, TaskMetadata(title: $0.title, tags: $0.tags, state: TaskRowPresentation.state($0.status),
+                                 isListed: $0.deletedAt == nil, isSubtask: $0.deletedAt == nil && $0.parentID != nil,
+                                 isLiveRoot: !unsettled.contains($0.id)))
         })
     }
-    private func tags(of note: NoteItem) -> [String] {
+    private func tags(of note: NoteRecord) -> [String] {
         note.taskID.flatMap { taskMetadata[$0]?.tags } ?? note.tags
+    }
+
+    /// What a library row's Add to Tasks / Remove from Tasks command needs to know about an item
+    /// in Tasks, from the values this model already keeps for its rows, so a row's body asks no
+    /// store. Nil when they do not cover it (the owner read failed or is not current, the note is
+    /// not the item's writing with a readable document here): the caller asks the stores.
+    func itemFacts(taskID: UUID, noteID: UUID, store: NoteStore) -> (hasWriting: Bool, isSubtask: Bool, tags: [String]?)? {
+        guard observedStore === store, !taskMetadataUnread, noteOwners?.revision == store.revision,
+              let key = taskMetadataKey, key.owners.contains(taskID),
+              key.revision == (taskStore == nil ? store.revision : taskRevision),
+              store.itemWritingIDs[taskID] == noteID,
+              let record = store.record(withID: noteID), record.taskID == taskID,
+              writing(of: record, store: store) == .has else { return nil }
+        // No stored task: no command, and the note's own tags.
+        guard let task = taskMetadata[taskID] else { return (false, false, nil) }
+        return (task.isLiveRoot, task.isSubtask, task.isListed ? task.tags : nil)
     }
 
     private struct RowsKey: Equatable {
@@ -239,6 +303,7 @@ final class NotesLibraryModel: ObservableObject {
             summaries = controller.librarySummaries
             taskState = { [weak controller] id in controller?.taskStateLookup?(id) }
         }
+        self.controller = controller
         self.now = now
         self.calendar = calendar
         dateEnvironmentSubscription = Publishers.MergeMany(DatePresentationEnvironment.notifications.map {
@@ -258,7 +323,7 @@ final class NotesLibraryModel: ObservableObject {
             guard let self, revision != self.taskRevision else { return }
             self.taskRevision = revision
             guard let store = self.observedStore else { return }
-            let owners = Set(store.notes.compactMap(\.taskID))
+            let owners = self.ownerTasks(store, noteRevision: store.revision).owners
             if let changed = self.taskStore?.revisionChangedTaskIDs,
                changed.isDisjoint(with: owners), self.taskMetadataKey?.owners == owners {
                 // The published change cannot affect a displayed task note.
@@ -313,13 +378,45 @@ final class NotesLibraryModel: ObservableObject {
         failedProposalRevision = nil
         cache = nil
         storeRevision = store.revision
-        storeSubscription = store.$revision.sink { [weak self] revision in
+        storeSubscription = store.$revision.sink { [weak self, weak store] revision in
             guard let self, revision != self.storeRevision else { return }
             self.storeRevision = revision
             self.cache = nil
+            if let store { self.noteRevisionMoved(store, to: revision) }
             if self.isSearching { self.scheduleSearch() }
         }
         if isSearching { scheduleSearch() }
+    }
+
+    /// The store's records are already current here (it brings them up to date before its revision
+    /// moves). What the rows need beyond them is read now, so the view bodies that follow read
+    /// values only. `store.revision` is still the old one inside its own publish.
+    private func noteRevisionMoved(_ store: NoteStore, to revision: UInt64) {
+        let owners = ownerTasks(store, noteRevision: revision, changed: store.revisionChangedNoteIDs)
+        // A note gained or lost its task: the owners' values, once they have been read at all.
+        if taskStore != nil, taskMetadataKey != nil, owners.moved {
+            taskMetadata = readTaskMetadata(store, noteRevision: revision)
+        }
+        // The waiting proposals, kept current while the rows are on screen. The rows make the first
+        // read after the library appears themselves (`groups`), so a library whose rows were never
+        // built, and a hidden one, read nothing here.
+        if controller?.showsLibraryRows == true, proposalIDs != nil || failedProposalRevision != nil, !store.records.isEmpty {
+            readProposals(store, revision: revision)
+        }
+    }
+
+    /// One read of the waiting proposals per note revision, the same snapshot for every row. A
+    /// failed read is not tried again for that revision.
+    private func readProposals(_ store: NoteStore, revision: UInt64) {
+        guard proposalIDs?.revision != revision, failedProposalRevision != revision else { return }
+        do {
+            let edits = try store.fetchAuxiliary(FetchDescriptor<NotePendingEdit>())
+            proposalIDs = (revision, Set(edits.map(\.noteID)))
+            failedProposalRevision = nil
+        } catch {
+            failedProposalRevision = revision
+            store.reportProposalReadFailure(error)
+        }
     }
 
     func waitForSearch() async {
@@ -408,7 +505,7 @@ final class NotesLibraryModel: ObservableObject {
     func groups(store: NoteStore, drafts: [NoteSession], prepareSummaries: Bool = true) -> [Group] {
         observeStore(store)
         let attention = Set(drafts.map(\.noteID))
-        var unsaved = drafts.filter { store.note(withID: $0.noteID) == nil }
+        var unsaved = drafts.filter { store.record(withID: $0.noteID) == nil }
         let searching = isSearching
         taskMetadata = IdleLatencyTrace.span("note_groups_metadata") { readTaskMetadata(store) }
         let key = RowsKey(taskMetadata: taskMetadata, revision: store.revision, matches: searching ? matches : nil,
@@ -420,30 +517,23 @@ final class NotesLibraryModel: ObservableObject {
         navigationGeneration &+= 1
 
         var notes = IdleLatencyTrace.span("note_groups_rows") {
-            oneRowPerItem(store.orderedNotes(), writingIDs: store.itemWritingIDs)
+            oneRowPerItem(store.orderedRecords(), writingIDs: store.itemWritingIDs, store: store)
         }
         IdleLatencyTrace.count("note_groups_rows_count", notes.count)
         // The controller keeps decoded summaries across library remounts.
         // Prune by identity, independent of count or the active search/filter.
-        let liveIDs = Set(store.notes.lazy.filter { $0.deletedAt == nil }.map(\.id))
-        if summaries.bodies.keys.contains(where: { !liveIDs.contains($0) }) {
-            summaries.bodies = summaries.bodies.filter { liveIDs.contains($0.key) }
+        let isLive: (UUID) -> Bool = { store.record(withID: $0).map { $0.deletedAt == nil } ?? false }
+        if summaries.bodies.keys.contains(where: { !isLive($0) }) {
+            summaries.bodies = summaries.bodies.filter { isLive($0.key) }
         }
-        if writingKnown.keys.contains(where: { !liveIDs.contains($0) }) {
-            writingKnown = writingKnown.filter { liveIDs.contains($0.key) }
+        if writingKnown.keys.contains(where: { !isLive($0) }) {
+            writingKnown = writingKnown.filter { isLive($0.key) }
         }
         // One consistent proposal snapshot for every row in this render.
         // A later row must not turn a partially failed read into cacheable rows.
-        if !notes.isEmpty, proposalIDs?.revision != store.revision, failedProposalRevision != store.revision {
-            do {
-                let edits = try store.fetchAuxiliary(FetchDescriptor<NotePendingEdit>())
-                proposalIDs = (store.revision, Set(edits.map(\.noteID)))
-                failedProposalRevision = nil
-            } catch {
-                failedProposalRevision = store.revision
-                store.reportProposalReadFailure(error)
-            }
-        }
+        // The first rows after the library appears read it here; from then on the store's publish
+        // has read it already (`noteRevisionMoved`).
+        if !notes.isEmpty { readProposals(store, revision: store.revision) }
         let allNotes = notes
         let picks = tagPicks
         if !picks.isEmpty {
@@ -499,7 +589,7 @@ final class NotesLibraryModel: ObservableObject {
         let latest = readTaskMetadata(store)
         if let recentTagsCache, recentTagsCache.revision == store.revision, latest == recentTagsCache.taskMetadata { return recentTagsCache.tags }
         taskMetadata = latest
-        let tags = Self.recentTags(store.notes.lazy.filter { $0.deletedAt == nil }.map { (AtticTag.encode(self.tags(of: $0)), $0.updatedAt) })
+        let tags = Self.recentTags(store.records.values.lazy.filter { $0.deletedAt == nil }.map { (AtticTag.encode(self.tags(of: $0)), $0.updatedAt) })
         recentTagsCache = (store.revision, taskMetadata, tags)
         return tags
     }
@@ -544,10 +634,10 @@ final class NotesLibraryModel: ObservableObject {
         guard !tagPicks.isEmpty else { return }
         taskMetadata = readTaskMetadata(store)
         var carried = Set<String>()
-        for note in store.notes where note.deletedAt == nil { carried.formUnion(tags(of: note)) }
+        for note in store.records.values where note.deletedAt == nil { carried.formUnion(tags(of: note)) }
         let kept = tagPicks.keeping(carried)
         if kept != tagPicks { tagPicks = kept }
-        if let selected, let note = store.note(withID: selected), !tagPicks.matches(tags(of: note)) { tagPicks = .none }
+        if let selected, let note = store.record(withID: selected), !tagPicks.matches(tags(of: note)) { tagPicks = .none }
     }
 
     // MARK: Words
@@ -628,14 +718,14 @@ final class NotesLibraryModel: ObservableObject {
     private func board(_ groups: [Group], store: NoteStore) -> (rows: [AtticNoteRowModel], columns: [Int]) {
         let rows = groups.flatMap(\.rows)
         let drafts = rows.compactMap { row in
-            store.note(withID: row.id) == nil
+            store.record(withID: row.id) == nil
                 ? DraftEstimate(title: row.title.utf16.count, snippet: row.preview.utf16.count, images: row.images) : nil
         }
         let key = BoardKey(ids: rows.map(\.id), revision: store.revision, taskRevision: taskRevision, drafts: drafts)
         if let boardCache, boardCache.key == key {
             return (boardCache.order.map { rows[$0] }, boardCache.columns)
         }
-        let pinned = rows.map { store.note(withID: $0.id)?.isPinned == true }
+        let pinned = rows.map { store.record(withID: $0.id)?.isPinned == true }
         let order = rows.indices.filter { pinned[$0] } + rows.indices.filter { !pinned[$0] }
         let flow = order.map { rows[$0] }
         let columns = NotesBoardLayout.columns(heights: flow.map { boardEstimate($0, store: store) })
@@ -648,10 +738,11 @@ final class NotesLibraryModel: ObservableObject {
     /// never-saved draft uses its row.
     private func boardEstimate(_ row: AtticNoteRowModel, store: NoteStore) -> CGFloat {
         let title = row.title.utf16.count
-        guard let note = store.note(withID: row.id) else {
+        guard let note = store.record(withID: row.id) else {
             return NotesBoardLayout.estimatedHeight(titleLength: title, snippetLength: row.preview.utf16.count, images: row.images)
         }
-        let snippet = max(0, note.plainText.utf16.count - note.title.utf16.count - 1)
+        let text = store.withStoredDocument(forID: row.id) { $0.plainText.utf16.count } ?? 0
+        let snippet = max(0, text - note.title.utf16.count - 1)
         return NotesBoardLayout.estimatedHeight(titleLength: title, snippetLength: snippet, images: note.imageCount)
     }
 
@@ -668,7 +759,7 @@ final class NotesLibraryModel: ObservableObject {
     /// Called by the lazy row's body, before anything is presented.
     func libraryRow(_ row: AtticNoteRowModel, store: NoteStore) -> RowDetails {
         let prepared = preparedRow(row, store: store)
-        let tags = store.note(withID: row.id).map { self.tags(of: $0) } ?? []
+        let tags = store.record(withID: row.id).map { self.tags(of: $0) } ?? []
         return RowDetails(row: prepared, tag: Self.firstTag(tags, filter: tagPicks),
                           thumbnail: NoteThumbnailContent(title: prepared.title, text: prepared.preview,
                                                           hasImages: prepared.images > 0))
@@ -729,16 +820,17 @@ final class NotesLibraryModel: ObservableObject {
 
     /// Called by the lazy row's body, before any preview is presented.
     func preparedRow(_ row: AtticNoteRowModel, store: NoteStore) -> AtticNoteRowModel {
-        guard let note = store.note(withID: row.id) else { return row }
+        guard let note = store.record(withID: row.id) else { return row }
         return self.row(note, store: store, attention: row.needsAttention ? [row.id] : [])
     }
 
-    private func row(_ note: NoteItem, store: NoteStore, attention: Set<UUID>, prepareSummary: Bool = true) -> AtticNoteRowModel {
+    private func row(_ note: NoteRecord, store: NoteStore, attention: Set<UUID>, prepareSummary: Bool = true) -> AtticNoteRowModel {
         let title = note.taskID.flatMap { taskMetadata[$0]?.title } ?? note.title
         if !prepareSummary {
             return AtticNoteRowModel(id: note.id, title: title, time: Self.time(note.updatedAt, now: now(), calendar: calendar), needsAttention: attention.contains(note.id), hasProposal: proposalIDs?.ids.contains(note.id) == true, preview: "", spoken: "")
         }
-        var summary = NoteRowSummary(note: note, attachments: store.attachments(for: note.id), body: body(of: note))
+        let files = store.attachmentNames(for: note.id)
+        var summary = summary(of: note, files: files, store: store)
         if note.taskID.flatMap({ taskMetadata[$0] }) != nil { summary.title = title }
         let time = Self.time(note.updatedAt, now: now(), calendar: calendar)
         let hasProposal = proposalIDs?.ids.contains(note.id) == true
@@ -746,8 +838,9 @@ final class NotesLibraryModel: ObservableObject {
         // "Task note" wording (one-item plan, "All notes rows").
         let rowTaskState: AtticTaskState? = note.taskID.map { taskMetadata[$0]?.state ?? self.taskState?($0) ?? AtticTaskState.todo }
         let excerpt = isSearching && matches?.contains(note.id) == true
-            ? NoteSearchExcerpt.find(title: summary.title, tags: tags(of: note), body: note.plainText,
-                                     files: store.attachments(for: note.id).map(\.originalFilename), query: matchedQuery)
+            ? NoteSearchExcerpt.find(title: summary.title, tags: tags(of: note),
+                                     body: store.withStoredDocument(forID: note.id) { $0.plainText } ?? "",
+                                     files: files.map(\.originalFilename), query: matchedQuery)
             : nil
         let spoken = summary.spoken(time: time, needsAttention: attention.contains(note.id)) + (hasProposal ? ", proposal waiting" : "")
             + (excerpt.map { ", match: \($0.text)" } ?? "")
@@ -764,34 +857,51 @@ final class NotesLibraryModel: ObservableObject {
     /// reachable through the page's Review. An item in Tasks with no
     /// writing is not in All notes (owner answer 2: "Writing makes it a
     /// note"). Ordinary notes are untouched. Presentation only.
-    private func oneRowPerItem(_ notes: [NoteItem], writingIDs: [UUID: UUID]) -> [NoteItem] {
+    private func oneRowPerItem(_ notes: [NoteRecord], writingIDs: [UUID: UUID], store: NoteStore) -> [NoteRecord] {
         // The registry and search choose using the oldest physical replica's
         // creation date, even if a newer canonical replica has another date.
         notes.filter { note in
             guard let taskID = note.taskID else { return true }
-            return writingIDs[taskID] == note.id && hasWriting(note)
+            // A document this build cannot read keeps its row (never hidden on an unknown).
+            return writingIDs[taskID] == note.id && writing(of: note, store: store) != .none
         }
     }
 
-    /// Whether an item's note has writing, kept per stored revision. A
-    /// document this build cannot read keeps its row (never hidden on an
-    /// unknown).
-    private func hasWriting(_ note: NoteItem) -> Bool {
+    private enum Writing { case has, none, unreadable }
+
+    /// Whether an item's note has writing, kept per stored revision. The document is read from the
+    /// store by id, with its identity in the same read, and tells Observation nothing
+    /// (`NoteStore.withStoredDocument`).
+    private func writing(of note: NoteRecord, store: NoteStore) -> Writing {
         // The revision changes with every save; only legacy rows without one
         // compare their bytes.
-        if let kept = writingKnown[note.id], kept.revision == note.revisionID,
-           note.revisionID != nil || kept.content == note.content { return kept.value }
-        let value = note.content.flatMap { NoteContentCodec.decode($0).document }.map(TaskNoteConversion.documentHasWriting) ?? true
-        writingKnown[note.id] = (note.revisionID, note.revisionID == nil ? note.content : nil, value)
-        return value
+        if note.revisionID != nil, let kept = writingKnown[note.id], kept.revision == note.revisionID { return kept.value }
+        return store.withStoredDocument(forID: note.id) { stored -> Writing in
+            let revision = stored.revisionID, content = stored.content
+            if let kept = writingKnown[note.id], kept.revision == revision,
+               revision != nil || kept.content == content { return kept.value }
+            let value: Writing = content.flatMap { NoteContentCodec.decode($0).document }
+                .map { TaskNoteConversion.documentHasWriting($0) ? .has : .none } ?? .unreadable
+            writingKnown[note.id] = (revision, revision == nil ? content : nil, value)
+            return value
+        } ?? .unreadable
     }
-    private var writingKnown: [UUID: (revision: UUID?, content: Data?, value: Bool)] = [:]
+    private var writingKnown: [UUID: (revision: UUID?, content: Data?, value: Writing)] = [:]
 
-    private func body(of note: NoteItem) -> NoteRowSummary.Body {
-        if let kept = summaries.bodies[note.id], kept.revision == note.revisionID, kept.content == note.content, kept.plainText == note.plainText { return kept.body }
-        let body = NoteRowSummary.body(of: note)
+    /// A row's summary: the record's title, and the body and counts of the stored document from
+    /// one read that tells Observation nothing. The body is decoded once per content identity.
+    private func summary(of note: NoteRecord, files: [NoteAttachmentName], store: NoteStore) -> NoteRowSummary {
+        store.withStoredDocument(forID: note.id) { stored -> NoteRowSummary in
+            NoteRowSummary(title: note.title, stored: stored, attachments: files, body: body(of: note.id, stored: stored))
+        } ?? NoteRowSummary(record: note, attachments: files, body: NoteRowSummary.Body([NoteRowSummary.Line]()))
+    }
+
+    private func body(of id: UUID, stored: StoredNoteDocument) -> NoteRowSummary.Body {
+        let revision = stored.revisionID, content = stored.content, plainText = stored.plainText
+        if let kept = summaries.bodies[id], kept.revision == revision, kept.content == content, kept.plainText == plainText { return kept.body }
+        let body = NoteRowSummary.body(of: stored)
         bodyDecodeCount += 1
-        summaries.bodies[note.id] = (note.revisionID, note.content, note.plainText, body)
+        summaries.bodies[id] = (revision, content, plainText, body)
         return body
     }
 
@@ -909,6 +1019,28 @@ struct NoteRowSummary: Equatable {
             return Body(document.blocks.dropFirst().lazy.map(Line.init))
         }
         return Body(note.plainText.components(separatedBy: "\n").dropFirst().lazy.map { Line(plain: $0) })
+    }
+
+    /// The body of a stored note read by id (`NoteStore.withStoredDocument`), as `body(of:)` reads it.
+    @MainActor
+    static func body(of stored: StoredNoteDocument) -> Body {
+        if stored.usesDocumentFormat, let data = stored.content, let document = NoteContentCodec.decode(data).document {
+            return Body(document.blocks.dropFirst().lazy.map(Line.init))
+        }
+        return Body(stored.plainText.components(separatedBy: "\n").dropFirst().lazy.map { Line(plain: $0) })
+    }
+
+    /// A library row's summary from the stored document read by id and its file rows' names.
+    @MainActor
+    init(title: String, stored: StoredNoteDocument, attachments: [NoteAttachmentName], body: Body) {
+        let firstFile = stored.firstFileName ?? attachments.sorted { $0.sortIndex < $1.sortIndex }.first?.originalFilename
+        self.init(title: title, body: body, images: stored.imageCount, files: stored.fileCount, firstFile: firstFile)
+    }
+
+    /// The same from the record alone.
+    init(record: NoteRecord, attachments: [NoteAttachmentName], body: Body) {
+        let firstFile = record.firstFileName ?? attachments.sorted { $0.sortIndex < $1.sortIndex }.first?.originalFilename
+        self.init(title: record.title, body: body, images: record.imageCount, files: record.fileCount, firstFile: firstFile)
     }
 
     @MainActor

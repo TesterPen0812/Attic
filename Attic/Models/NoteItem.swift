@@ -131,3 +131,42 @@ final class NoteItem {
 
     static let initialRevisionToken = "initial"
 }
+
+// MARK: Reads that tell Observation nothing
+
+/// The stored values of the fields a row summary and a search excerpt need, read through
+/// `PersistentModel.getValue(forKey:)`: the same stored value the ordinary getter returns, without
+/// the `access(keyPath:)` call that registers the reader. For `StoredNoteDocument` only (see
+/// `NoteRecord.swift`); everything else reads a `NoteRecord`.
+extension NoteItem {
+    var storedRevisionIDUnobserved: UUID? { getValue(forKey: \.revisionID) }
+    var storedContentFingerprintUnobserved: String? { getValue(forKey: \.contentFingerprint) }
+    var storedContentFormatUnobserved: Int { getValue(forKey: \.contentFormat) }
+    var storedContentUnobserved: Data? { getValue(forKey: \.contentStorage) }
+    var storedPlainTextUnobserved: String { getValue(forKey: \.plainText) }
+    var storedImageCountUnobserved: Int { getValue(forKey: \.imageCount) }
+    var storedFileCountUnobserved: Int { getValue(forKey: \.fileCount) }
+    var storedFirstFileNameUnobserved: String? { getValue(forKey: \.firstFileName) }
+}
+
+#if DEBUG
+extension NoteItem {
+    /// Test seam (content-scale guards): every persisted key path, taken from the schema so a new
+    /// property is never missed, each with its own value type. Never used to read a value.
+    @MainActor static let observedKeyPathsForTesting: [any NoteItemObservedPath] = schemaMetadata.compactMap { meta in
+        Mirror(reflecting: meta).children.compactMap { $0.value as? any NoteItemObservedPath }.first
+    }
+    /// Test seam: tells every observer of this instance, on every persisted key path, that it
+    /// changed, while changing nothing. A body or tracking scope that read this object runs again.
+    @MainActor func pokeObserversForTesting() {
+        for path in Self.observedKeyPathsForTesting { path.pokeObservers(of: self) }
+    }
+}
+/// Test seam: a key path of `NoteItem` that can tell the observers of its own property.
+protocol NoteItemObservedPath {
+    @MainActor func pokeObservers(of model: NoteItem)
+}
+extension KeyPath: NoteItemObservedPath where Root == NoteItem {
+    @MainActor func pokeObservers(of model: NoteItem) { model.withMutation(keyPath: self) {} }
+}
+#endif

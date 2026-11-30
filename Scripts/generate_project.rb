@@ -238,6 +238,7 @@ shared_mobile_sources = [
   'Models/TagPicks.swift',
   'Models/TaskTypes.swift',
   'Models/NoteItem.swift',
+  'Models/NoteRecord.swift',
   'Services/CanvasStore.swift',
   'Services/CanvasStoreBoards.swift',
   'Services/CanvasStoreCloudSync.swift',
