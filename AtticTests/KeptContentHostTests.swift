@@ -920,6 +920,10 @@ extension KeptContentHostTests {
         content.addSubview(root)
         window.contentView = content
         window.orderFront(nil)
+        waitForTestOperation("\(label): the root's first pass makes its hosts", file: file, line: line) {
+            root.layoutSubtreeIfNeeded()
+            return lHosts(root).count == 2
+        }
         let page = try XCTUnwrap(lHosts(root).first { PanelPageKeyboard.membership(of: $0) == .page(.notes) },
                                  "harness: the page host is in the root", file: file, line: line)
         let container = try XCTUnwrap(page.superview, "harness: the page host sits in its container", file: file, line: line)
