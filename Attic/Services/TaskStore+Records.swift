@@ -74,6 +74,20 @@ extension TaskStore {
         }
     }
 
+    // MARK: Writes by id (the page holds a record; the store finds the task)
+
+    /// `rename(_:to:)` for a shown task, by id.
+    func rename(id: UUID, to title: String) -> Bool {
+        guard let task = task(withID: id) else { return false }
+        return rename(task, to: title)
+    }
+
+    /// `setStatus(_:for:)` for a listed task, by id.
+    func setStatus(_ status: TaskStatus, forID id: UUID) -> Bool {
+        guard let task = listedTask(withID: id) else { return false }
+        return setStatus(status, for: task)
+    }
+
     /// The Done log's order (`doneLogOrder` on records).
     static func doneLogOrder(_ lhs: TaskRecord, _ rhs: TaskRecord) -> Bool {
         let left = lhs.completedAt ?? lhs.updatedAt
