@@ -891,15 +891,15 @@ struct TasksPage: View {
         guard let open = metaPopover else { return }
         let hasAnchor: Bool
         if open.tab == .done {
-            let task = store.listedTask(withID: open.id)
+            let task = store.listedRecord(withID: open.id)
             let query = model.doneSearch.trimmingCharacters(in: .whitespacesAndNewlines)
             hasAnchor = task?.status == .done && (query.isEmpty || task?.title.localizedStandardContains(query) == true)
         } else {
             hasAnchor = model.rows(for: open.tab).contains { $0.id == open.id }
         }
-        let hasTargets = open.targets.allSatisfy { store.listedTask(withID: $0) != nil }
+        let hasTargets = open.targets.allSatisfy { store.listedRecord(withID: $0) != nil }
         let hasChild = open.kind != .move || (model.expanded.contains(open.id)
-            && open.targets.allSatisfy { store.task(withID: $0)?.parentID == open.id })
+            && open.targets.allSatisfy { store.record(withID: $0)?.parentID == open.id })
         if !hasAnchor || !hasTargets || !hasChild { metaPopover = nil }
     }
 
@@ -2427,7 +2427,7 @@ struct TasksPage: View {
     /// task) or its files (one still in Now's done group); nothing else.
     /// One haptic tick per completing command, once it saved (review 22).
     private func completionFeedback(_ outcome: CommandOutcome, _ ids: [UUID]) {
-        guard outcome.isApplied, ids.contains(where: { store.listedTask(withID: $0)?.status == .done }) else { return }
+        guard outcome.isApplied, ids.contains(where: { store.listedRecord(withID: $0)?.status == .done }) else { return }
         AtticHaptics.tick(enabled: design.hapticsEnabled)
     }
 
@@ -2483,7 +2483,7 @@ struct TasksPage: View {
                 names: .init(openPage: opensTaskNotes ? String(localized: "Open page") : detailsActionName(for: id))
             )
         }
-        let unfinished = store.task(withID: id).map { $0.status != .done } == true
+        let unfinished = store.record(withID: id).map { $0.status != .done } == true
         return AtticTaskActions(
             // The circle's click acts on its row; Space on a row that is part
             // of a multi-selection acts on the selection, as the menu does
@@ -2491,7 +2491,7 @@ struct TasksPage: View {
             toggleDone: {
                 IdleLatencyTrace.controlDispatched(.rowTick)
                 let targets = commandTargets(for: id)
-                if targets.count == 1, store.task(withID: id)?.status != .done,
+                if targets.count == 1, store.record(withID: id)?.status != .done,
                    !model.completionAcknowledgementPending(for: id) {
                     model.completeAcknowledged(id) { [weak model] outcome in
                         guard let model else { return }
@@ -2553,7 +2553,7 @@ struct TasksPage: View {
     /// field's key never opens it.
     private func openTaskNote(_ id: UUID) {
         guard !AtticTextInput.ownsCurrentKey else { return }
-        guard store.listedTask(withID: id) != nil, let open = model.services.openTaskNote else { return }
+        guard store.listedRecord(withID: id) != nil, let open = model.services.openTaskNote else { return }
         pointer.endInvocation()
         // Back returns to the selection it left (one of several selected
         // keeps them all).
@@ -2624,10 +2624,10 @@ struct TasksPage: View {
         let id = menuRowID(key)
         let targets = menuTargets(key)
         let single = targets.count == 1
-        let listed = targets.compactMap { store.listedTask(withID: $0) }
+        let listed = targets.compactMap { store.listedRecord(withID: $0) }
         let allDone = !listed.isEmpty && listed.allSatisfy { $0.status == .done }
         let allWorking = !listed.isEmpty && listed.allSatisfy { $0.status == .inProgress }
-        let unfinished = store.task(withID: id).map { $0.status != .done } == true
+        let unfinished = store.record(withID: id).map { $0.status != .done } == true
         var list: [AtticMenuCommand] = []
         // A menu for several tasks says so (bug 1): "3 Tasks".
         if !single { list.append(.header(String(localized: "\(targets.count) Tasks"))) }
@@ -2650,7 +2650,7 @@ struct TasksPage: View {
         } else {
             list.append(AtticMenuCommand(verbatim: allDone ? String(localized: "Mark as Not Done") : String(localized: "Complete"),
                                          shortcut: AtticTaskShortcut.complete, startsSection: single) {
-                if single, store.task(withID: id)?.status != .done,
+                if single, store.record(withID: id)?.status != .done,
                    !model.completionAcknowledgementPending(for: id) {
                     guard !AtticTextInput.ownsCurrentKey else { return }
                     pointer.endInvocation()
@@ -2666,7 +2666,7 @@ struct TasksPage: View {
                 menuCommand(key) { [weak model, hapticsEnabled = design.hapticsEnabled] targets in
                     guard let model else { return .failed(.taskGone) }
                     let outcome = model.toggleDone(targets)
-                    if outcome.isApplied, targets.contains(where: { model.store.listedTask(withID: $0)?.status == .done }) {
+                    if outcome.isApplied, targets.contains(where: { model.store.listedRecord(withID: $0)?.status == .done }) {
                         AtticHaptics.tick(enabled: hapticsEnabled)
                     }
                     return outcome
@@ -2777,7 +2777,7 @@ struct TasksPage: View {
         var closing: [AtticMenuCommand] = []
         if single, model.services.canRemoveFromTasks?(id) == true, let remove = model.services.removeFromTasks {
             closing = TaskNoteConversion.commands(taskID: id, hasWriting: true,
-                isSubtask: store.listedTask(withID: id)?.parentID != nil, add: {}, remove: { remove(id) })
+                isSubtask: store.listedRecord(withID: id)?.parentID != nil, add: {}, remove: { remove(id) })
         }
         if !closing.isEmpty { closing[0].startsSection = !fourGroups }
         list += closing
@@ -2835,7 +2835,7 @@ struct TasksPage: View {
     /// mark in its own column, with ⌥⌘0–3 (follow-up part 2), ticked when
     /// every target has it.
     private func priorityCommands(_ key: TasksRowID, targets: [UUID]) -> [AtticMenuCommand] {
-        let priorities = Set(targets.compactMap { store.listedTask(withID: $0)?.priority })
+        let priorities = Set(targets.compactMap { store.listedRecord(withID: $0)?.priority })
         return TaskPriority.choices.map { priority in
             AtticMenuCommand.priorityChoice(priority, isOn: priorities == [priority]) {
                 menuCommand(key) { [weak model] targets in model?.setPriority(priority, for: targets) ?? .failed(.taskGone) }
@@ -2939,7 +2939,7 @@ struct TasksPage: View {
 
     /// Whether ⌘↑ (-1) or ⌘↓ (1) can move the row within its group.
     private func canMove(_ id: UUID, by step: Int) -> Bool {
-        guard model.reorders(on: model.tab), let task = store.task(withID: id), task.status != .done else { return false }
+        guard model.reorders(on: model.tab), let task = store.record(withID: id), task.status != .done else { return false }
         // A task moves among what its date group shows (item 6; the
         // owner's panel design groups by date).
         let shown = shownGroup(of: task)
@@ -2961,7 +2961,7 @@ struct TasksPage: View {
         }
         if atGroupEdge(id, step: step) {
             showBoundaryHint()
-        } else if let task = store.task(withID: id) {
+        } else if let task = store.record(withID: id) {
             // One place among the tasks its date group shows (a filter or
             // Find narrows it further).
             let shown = shownGroup(of: task)
@@ -2980,7 +2980,7 @@ struct TasksPage: View {
 
     /// The rows of `task`'s state in its date group, as the page shows
     /// them (item 6, the owner's panel design).
-    private func shownGroup(of task: TaskItem) -> [UUID] {
+    private func shownGroup(of task: TaskRecord) -> [UUID] {
         model.shownGroup(of: task.id, status: task.status, on: model.tab)
     }
 
@@ -3637,7 +3637,7 @@ struct TasksPage: View {
         let sections = model.sections(for: .now)
         guard let own = sections.groups.first(where: { $0.ids.contains(id) }),
               let status = (sections.groupRows[own.key] ?? []).first(where: { $0.id == id })?.status else { return nil }
-        let time = { (id: UUID) in store.task(withID: id)?.dueTimeMinutes }
+        let time = { (id: UUID) in store.record(withID: id)?.dueTimeMinutes }
         let days = sections.groups.map { group in
             TasksDayDropFinder.Day(
                 key: group.key, kind: group.kind, header: pointer.headerFrame(for: group.key),
@@ -3709,7 +3709,7 @@ struct TasksPage: View {
     /// Finder files and another task's file tile both copy onto a row.
     /// The store verifies each in-app source and rejects a self-copy.
     static func canAcceptDrop(_ content: TaskDropContent, onto id: UUID, store: TaskStore) -> Bool {
-        guard store.attachmentOwnerID(for: id) != nil else { return false }
+        guard store.attachmentOwnerRecordID(for: id) != nil else { return false }
         return content == .files || content == .attachmentCard
     }
 
@@ -3722,14 +3722,14 @@ struct TasksPage: View {
 
     private func attachDroppedFiles(_ content: TaskDropContent, _ providers: [NSItemProvider], to id: UUID) {
         fileDropRow = nil
-        guard let owner = store.attachmentOwnerID(for: id) else { return }
+        guard let owner = store.attachmentOwnerRecordID(for: id) else { return }
         if content == .attachmentCard {
             Task { @MainActor in
                 guard let ids = await store.attachCopies(to: owner, of: {
                     try await TaskDroppedAttachmentCards.sources(from: providers, in: store)
                 }) else { return }
                 AtticSounds.play(.attached)
-                let title = store.task(withID: owner)?.title ?? ""
+                let title = store.record(withID: owner)?.title ?? ""
                 AccessibilityNotification.Announcement(
                     ids.count == 1 ? String(localized: "Added 1 file to \(title)") : String(localized: "Added \(ids.count) files to \(title)")
                 ).post()
@@ -3750,7 +3750,7 @@ struct TasksPage: View {
             // What arrived shows as the row's tiles.
             guard let ids = await store.attachStagedFiles(to: owner, stage: { try await TaskDroppedFiles.stage(providers) }) else { return }
             AtticSounds.play(.attached)
-            let title = store.task(withID: owner)?.title ?? ""
+            let title = store.record(withID: owner)?.title ?? ""
             AccessibilityNotification.Announcement(
                 ids.count == 1 ? String(localized: "Added 1 file to \(title)") : String(localized: "Added \(ids.count) files to \(title)")
             ).post()
@@ -3881,13 +3881,13 @@ struct TasksPage: View {
         // VoiceOver, review UX 4). Its choices are read as the menu opens.
         return AtticSelectionBar(count: count, actions: [
             .init(systemName: "checkmark.circle", label: "Set state of \(count) tasks", handler: {}, menu: {
-                let states = Set(ids.compactMap { store.task(withID: $0)?.status })
+                let states = Set(ids.compactMap { store.record(withID: $0)?.status })
                 return [TaskStatus.todo, .inProgress, .done, .backlog].map { status in
                     AtticMenuCommand(verbatim: status.menuTitle, state: states == [status] ? .on : .off) { move(status) }
                 }
             }),
             .init(systemName: "exclamationmark", label: "Set priority of \(count) tasks", handler: {}, menu: {
-                let priorities = Set(ids.compactMap { store.task(withID: $0)?.priority })
+                let priorities = Set(ids.compactMap { store.record(withID: $0)?.priority })
                 // Ticked when every selected task has it, as the tags are.
                 return TaskPriority.choices.map { priority in
                     AtticMenuCommand.priorityChoice(priority, isOn: priorities == [priority]) {
@@ -3994,7 +3994,7 @@ struct TasksPage: View {
     /// share, or that they differ ("mixed priority, due Friday, tagged
     /// launch, some tagged home").
     private func selectionSummary(_ ids: [UUID]) -> String {
-        let tasks = ids.compactMap { store.listedTask(withID: $0) }
+        let tasks = ids.compactMap { store.listedRecord(withID: $0) }
         guard !tasks.isEmpty else { return "" }
         var parts: [String] = []
         let states = Set(tasks.map(\.status))

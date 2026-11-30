@@ -60,7 +60,7 @@ struct TasksViewOptions: Equatable, Codable, Sendable {
 
     /// Whether an open task is shown. Finished tasks (Now's "Completed
     /// today") are never filtered: the view is about what is left to do.
-    func includes(_ task: TaskItem, today: DueDay) -> Bool {
+    func includes(_ task: TaskRecord, today: DueDay) -> Bool {
         guard task.status != .done else { return true }
         switch status {
         case .any: break
@@ -82,7 +82,7 @@ struct TasksViewOptions: Equatable, Codable, Sendable {
     /// One state's tasks in this view's order. Stable: ties keep the manual
     /// order, and started tasks stay above the rest (the list is sorted by
     /// state first, as always).
-    func sorted(_ tasks: [TaskItem]) -> [TaskItem] {
+    func sorted(_ tasks: [TaskRecord]) -> [TaskRecord] {
         switch sort {
         case .manual:
             return tasks
@@ -302,7 +302,7 @@ extension TasksPageModel {
         var inUse = Set<String>()
         var firstSeen: [String] = []
         for scope in [TaskScope.tasks, .backlog] {
-            for section in store.snapshot(for: scope).sections {
+            for section in store.recordSnapshot(for: scope).sections {
                 for task in section.tasks {
                     for tag in task.tags where inUse.insert(tag).inserted { firstSeen.append(tag) }
                 }
@@ -377,7 +377,7 @@ extension TasksPageModel {
     func listSearchCount(for tab: TasksTab) -> (matches: Int, total: Int)? {
         guard tab != .done, !trimmedQuery(for: tab).isEmpty else { return nil }
         let scope: TaskScope = tab == .backlog ? .backlog : .tasks
-        let total = store.snapshot(for: scope).sections.filter { $0.status != .done }.reduce(0) { $0 + $1.tasks.count }
+        let total = store.recordSnapshot(for: scope).sections.filter { $0.status != .done }.reduce(0) { $0 + $1.tasks.count }
         return (sections(for: tab).open.count, total)
     }
 
@@ -392,16 +392,16 @@ extension TasksPageModel {
         let key = TasksElsewhereKey(revision: store.revision, query: query, tag: tagPicks, from: tab)
         if let cache = elsewhereCountsCache, cache.key == key { return cache.counts }
         let tag = tagPicks
-        let tagged: (TaskItem) -> Bool = { task in tag.matches(task.tags) }
+        let tagged: (TaskRecord) -> Bool = { task in tag.matches(task.tags) }
         var counts: [TasksElsewhereCount] = []
         for other in TasksTab.allCases where other != tab {
             let count: Int
             switch other {
             case .now, .backlog:
                 let scope: TaskScope = other == .backlog ? .backlog : .tasks
-                count = store.openItemSearchCount(for: scope, matching: query, tags: tag)
+                count = store.openItemRecordCount(for: scope, matching: query, tags: tag)
             case .done:
-                count = store.doneTodayTasks().filter { tagged($0) && store.matchesItemSearch($0, query: query) }.count
+                count = store.doneTodayRecords().filter { tagged($0) && store.matchesItemSearch($0, query: query) }.count
                     + store.indexedDoneLogCount(matching: query, tags: tag)
             }
             if count > 0 { counts.append(TasksElsewhereCount(tab: other, count: count)) }
@@ -441,9 +441,9 @@ extension TasksPageModel {
 
     func moveVisible(_ id: UUID, toShownIndex index: Int, in shown: [UUID]) -> CommandOutcome {
         settlePendingCompletionAcknowledgements()
-        guard let task = store.task(withID: id) else { return .failed(.taskGone) }
+        guard let task = store.record(withID: id) else { return .failed(.taskGone) }
         guard shown.indices.contains(index), shown[index] != id else { return .applied }
-        let group = store.orderGroup(of: task).map(\.id)
+        let group = store.orderGroupRecords(of: task).map(\.id)
         guard let destination = group.firstIndex(of: shown[index]) else { return .applied }
         return library.moveTask(id, toIndex: destination)
     }

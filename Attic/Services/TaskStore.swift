@@ -459,6 +459,14 @@ final class TaskStore: ObservableObject {
     #endif
     /// Family relationships indexed once per revision (see `familyIndex`).
     private var familyIndexCache: FamilyIndex?
+    /// Every listed task as a value, kept in step before each revision moves (`TaskRecord`).
+    /// Pages read these (`TaskStore+Records.swift`); the models stay with the store.
+    let recordIndex = TaskRecordIndex()
+    #if DEBUG
+    /// Test seam: check at every publication that the records equal the shown tasks.
+    static var checksRecordsAtPublish = false
+    private(set) var recordCheckFailures: [String] = []
+    #endif
 
     /// `id → task`, the visible root list, and `parent → children`, built in
     /// one pass over the visible tasks and reused until the next mutation.
@@ -2911,6 +2919,9 @@ final class TaskStore: ObservableObject {
     /// set, so an index built since (a list built at `.willSend`) is this
     /// revision's. A reload dropped it here, which built it twice.
     private func publishRevision(taskData: Bool) {
+        #if DEBUG
+        if Self.checksRecordsAtPublish { recordCheckFailures += shownRecordMismatches() }
+        #endif
         if taskData { taskDataRevision &+= 1 }
         revisionMoments.send(.willSend)
         revision &+= 1
@@ -2968,6 +2979,38 @@ final class TaskStore: ObservableObject {
     func matchesItemSearch(_ task: TaskItem, query: String) -> Bool {
         query.isEmpty || task.title.localizedStandardContains(query) || additionalItemMatch(task.id, query: query)
     }
+
+    func matchesItemSearch(_ record: TaskRecord, query: String) -> Bool {
+        query.isEmpty || record.title.localizedStandardContains(query) || additionalItemMatch(record.id, query: query)
+    }
+
+    #if DEBUG
+    /// Where the records differ from the shown tasks (empty: in step). Reads every shown task.
+    func shownRecordMismatches() -> [String] {
+        var found: [String] = []
+        var seen = Set<UUID>()
+        for task in tasks where seen.insert(task.id).inserted {
+            guard let record = recordIndex.record(withID: task.id) else { found.append("missing \(task.id) rev \(revision)"); continue }
+            if record != TaskRecord(task, replacing: record) { found.append("stale \(task.id) '\(task.title)' rev \(revision)") }
+        }
+        if recordIndex.shown.count != seen.count { found.append("extra \(recordIndex.shown.count - seen.count) rev \(revision)") }
+        return found
+    }
+    /// Where the Done log's records differ from a fresh read of the whole table.
+    func loggedRecordMismatches() throws -> [String] {
+        let fresh = ModelContext(container)
+        let winners = Self.canonicalReplicas(from: try fresh.fetch(WholeTableRead.all(TaskItem.self)))
+            .filter { $0.deletedAt == nil && $0.doneLoggedAt != nil }
+        var found: [String] = []
+        for task in winners {
+            guard let record = recordIndex.logged[task.id] else { found.append("missing logged \(task.id)"); continue }
+            if record != TaskRecord(task, replacing: record) { found.append("stale logged \(task.id) '\(task.title)'") }
+        }
+        if recordIndex.logged.count != winners.count { found.append("extra logged \(recordIndex.logged.count - winners.count)") }
+        return found
+    }
+    func resetRecordCheckFailures() { recordCheckFailures = [] }
+    #endif
 
     private func additionalItemMatch(_ id: UUID, query: String) -> Bool {
         let tagOrText = query.hasPrefix("#") ? String(query.dropFirst()) : query
@@ -4549,6 +4592,7 @@ final class TaskStore: ObservableObject {
                         .filter { $0.doneLoggedAt != nil && $0.deletedAt == nil && $0.parentID == nil }
                         .map(DoneSearchEntry.init)
                     updateDoneSearch(changedEntries, replacing: changedIDs)
+                    recordIndex.apply(changed: changedIDs, winners: changedWinners)
                 } catch {
                     indexReadFailed = true
                 }
@@ -4679,6 +4723,10 @@ final class TaskStore: ObservableObject {
         return winners
     }
 
+    /// How long the last full reload spent bringing the records up, and how many it built: the
+    /// one pass a reload adds for them (content-scale Tasks PR; read by the measuring rigs).
+    private(set) var lastReloadRecordPass: (duration: Duration, records: Int)?
+
     private func reloadTasks(using initialContext: ModelContext? = nil) throws {
         try IdleLatencyTrace.span("task_reload") {
             try reloadTasksMeasured(using: initialContext)
@@ -4714,6 +4762,10 @@ final class TaskStore: ObservableObject {
         tasks = winners.filter {
             $0.deletedAt == nil && $0.doneLoggedAt == nil
         }
+        // One pass, here in the store: every listed task's record, before anyone is told.
+        let recordsStart = ContinuousClock.now
+        recordIndex.reset(shown: tasks, logged: winners.filter { $0.deletedAt == nil && $0.doneLoggedAt != nil })
+        lastReloadRecordPass = (recordsStart.duration(to: .now), recordIndex.shown.count + recordIndex.logged.count)
         revisionChangedTaskIDs = nil
         publishRevision(taskData: true)
     }
