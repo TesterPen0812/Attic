@@ -276,6 +276,9 @@ final class TaskRecordIndex {
     /// The shown order after a save that changed which tasks are shown.
     func setOrder(_ ids: [UUID]) { order = ids }
 
+    /// Tasks a save made, in the place the store's list gave them: its end.
+    func appendOrder(_ ids: [UUID]) { order.append(contentsOf: ids) }
+
     /// One saved change: `winners` holds the shown replica of every changed id that still exists.
     func apply(changed ids: Set<UUID>, winners: [TaskItem]) {
         var next: [UUID: TaskRecord] = [:]

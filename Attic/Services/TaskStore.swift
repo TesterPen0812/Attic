@@ -4693,7 +4693,14 @@ final class TaskStore: ObservableObject {
         if !removedRows, Set(winners.map(\.id)) == changedIDs,
            winners.allSatisfy({ $0.deletedAt == nil && $0.doneLoggedAt == nil }),
            index.canRebind(winners) {
+            // A task made in this save is already at the end of `tasks`: its id joins the
+            // records' order in the same place.
+            let made = winners.map(\.id).filter { recordIndex.record(withID: $0) == nil }
             recordIndex.apply(changed: changedIDs, winners: recordWinners)
+            if !made.isEmpty {
+                recordIndex.appendOrder(made.count == 1 ? made
+                    : made.sorted { (index.positions[$0] ?? .max) < (index.positions[$1] ?? .max) })
+            }
             for row in winners {
                 if let position = index.positions[row.id], tasks[position] !== row {
                     tasks[position] = row

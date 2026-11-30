@@ -66,7 +66,12 @@ final class TasksBreadthGuardTests: XCTestCase {
             model.settlePendingCompletionAcknowledgements(through: tick)
         }
         assertOnlyChanged(save, "save")
-        assertDelivered(save, "save")
+        // The press already drew the tick (a held row is drawn done), so the save changes
+        // nothing the row draws: its wrapper takes the saved state and its leaf, given an equal
+        // value, does not run. It ran before only because the leaf was told by the task object
+        // itself, which no body reads now (content-scale Tasks PR).
+        XCTAssertTrue(save.wrappers.contains(tick), "save: the saved state did not reach the row")
+        XCTAssertEqual(model.rows(for: .now).first { $0.id == tick }?.status, .done, "save: the row's list holds the saved state")
         let release = turn(hosting, pointer, rows.map(\.id), target: tick) { model.releaseHold(tick) }
         assertOnlyChanged(release, "release")
         XCTAssertFalse(model.listSnapshot(for: .now).sections.open.contains { $0.id == tick }, "the released row left the open rows")
