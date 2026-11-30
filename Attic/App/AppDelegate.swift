@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if DEBUG || ATTIC_MEASURE
         AtticFrameMonitor.startIfRequested()
         #endif
+        Ladder.start()
         #if DEBUG
         // Preview builds only: `--attic-gallery` opens the design-system
         // gallery instead of starting the panel (Release has no gallery).

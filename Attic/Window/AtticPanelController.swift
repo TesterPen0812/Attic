@@ -2011,6 +2011,7 @@ final class AtticPanelController: NSObject, NSWindowDelegate {
     }
 
     private func showIsland() {
+        if Ladder.noShell { return }
         layoutIsland()
         islandWindows.show(attachedTo: panel)
         // The floating panels come back with it, in front of it.
