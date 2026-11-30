@@ -2994,6 +2994,10 @@ final class TaskStore: ObservableObject {
             if record != TaskRecord(task, replacing: record) { found.append("stale \(task.id) '\(task.title)' rev \(revision)") }
         }
         if recordIndex.shown.count != seen.count { found.append("extra \(recordIndex.shown.count - seen.count) rev \(revision)") }
+        var order: [UUID] = []
+        var ordered = Set<UUID>()
+        for task in tasks where ordered.insert(task.id).inserted { order.append(task.id) }
+        if recordIndex.order != order { found.append("order rev \(revision)") }
         return found
     }
     /// Where the Done log's records differ from a fresh read of the whole table.
@@ -4532,7 +4536,7 @@ final class TaskStore: ObservableObject {
             if try !listNeedsReload && WorkspaceLegacyBridge.wasPlainCommit(in: context) {
                 do {
                     publishedWinners = try IdleLatencyTrace.span("task_save_publish") {
-                        try publishPlainCommit(changedIDs, removedRows: removedRows)
+                        try publishPlainCommit(changedIDs, removedRows: removedRows, deleted: deleted)
                     }
                     presentationReloaded = publishedWinners == nil
                     errorNotice = nil
@@ -4592,7 +4596,6 @@ final class TaskStore: ObservableObject {
                         .filter { $0.doneLoggedAt != nil && $0.deletedAt == nil && $0.parentID == nil }
                         .map(DoneSearchEntry.init)
                     updateDoneSearch(changedEntries, replacing: changedIDs)
-                    recordIndex.apply(changed: changedIDs, winners: changedWinners)
                 } catch {
                     indexReadFailed = true
                 }
@@ -4660,7 +4663,11 @@ final class TaskStore: ObservableObject {
     /// choosing the presentation winner again (never deduplicating mutations).
     /// Stable families replace changed slots. Membership changes update the
     /// visible list from confirmed winners, without reading the Done archive.
-    private func publishPlainCommit(_ changedIDs: Set<UUID>, removedRows: Bool) throws -> [TaskItem]? {
+    ///
+    /// The records come up first, from the same winners, before `tasks` moves (its own send
+    /// goes out as it is set): whoever is told of this save reads records that already hold it.
+    private func publishPlainCommit(_ changedIDs: Set<UUID>, removedRows: Bool,
+                                    deleted: Set<PersistentIdentifier>) throws -> [TaskItem]? {
         #if DEBUG
         if listRefreshFailures > 0 {
             listRefreshFailures -= 1
@@ -4672,10 +4679,14 @@ final class TaskStore: ObservableObject {
         let confirmed = try WorkspaceLegacyBridge.confirmedTaskReplicas(changedIDs, in: context)
             ?? context.fetch(FetchDescriptor<TaskItem>(predicate: #Predicate { ids.contains($0.id) }))
         let winners = Self.canonicalReplicas(from: confirmed)
+        // What the search index is given below in `save`: the winners among the rows that stay.
+        let recordWinners = deleted.isEmpty ? winners
+            : Self.canonicalReplicas(from: confirmed.filter { !deleted.contains($0.persistentModelID) })
         let index = familyIndex
         if !removedRows, Set(winners.map(\.id)) == changedIDs,
            winners.allSatisfy({ $0.deletedAt == nil && $0.doneLoggedAt == nil }),
            index.canRebind(winners) {
+            recordIndex.apply(changed: changedIDs, winners: recordWinners)
             for row in winners {
                 if let position = index.positions[row.id], tasks[position] !== row {
                     tasks[position] = row
@@ -4701,19 +4712,29 @@ final class TaskStore: ObservableObject {
         var next: [TaskItem] = []
         next.reserveCapacity(tasks.count + remaining.count)
         var membershipChanged = false
+        // The shown order by id, for the records: read here, where each row's id is read anyway.
+        var nextIDs: [UUID] = []
+        nextIDs.reserveCapacity(tasks.count + remaining.count)
         for row in tasks {
-            guard changedIDs.contains(row.id) else { next.append(row); continue }
-            if let winner = visibleWinners[row.id] {
+            let id = row.id
+            guard changedIDs.contains(id) else { next.append(row); nextIDs.append(id); continue }
+            if let winner = visibleWinners[id] {
                 next.append(winner)
-                remaining.remove(row.id)
+                nextIDs.append(id)
+                remaining.remove(id)
             } else {
                 membershipChanged = true
             }
         }
-        for row in winners where remaining.remove(row.id) != nil {
+        for row in winners {
+            let id = row.id
+            guard remaining.remove(id) != nil else { continue }
             next.append(row)
+            nextIDs.append(id)
             membershipChanged = true
         }
+        recordIndex.apply(changed: changedIDs, winners: recordWinners)
+        recordIndex.setOrder(nextIDs)
         if membershipChanged || !next.elementsEqual(tasks, by: { $0 === $1 }) {
             tasks = next
         }
@@ -4759,13 +4780,15 @@ final class TaskStore: ObservableObject {
         // log, exactly as it decides every other field.
         let winners = unique
         indexDoneSearch(winners)
-        tasks = winners.filter {
+        let shown = winners.filter {
             $0.deletedAt == nil && $0.doneLoggedAt == nil
         }
-        // One pass, here in the store: every listed task's record, before anyone is told.
+        // One pass, here in the store: every listed task's record, before `tasks` moves and
+        // anyone is told.
         let recordsStart = ContinuousClock.now
-        recordIndex.reset(shown: tasks, logged: winners.filter { $0.deletedAt == nil && $0.doneLoggedAt != nil })
+        recordIndex.reset(shown: shown, logged: winners.filter { $0.deletedAt == nil && $0.doneLoggedAt != nil })
         lastReloadRecordPass = (recordsStart.duration(to: .now), recordIndex.shown.count + recordIndex.logged.count)
+        tasks = shown
         revisionChangedTaskIDs = nil
         publishRevision(taskData: true)
     }

@@ -696,7 +696,7 @@ struct TaskNotePage: View {
         }
         if let session, persisted {
             let id = session.noteID
-            let pinned = noteStore.note(withID: id)?.isPinned ?? false
+            let pinned = noteStore.record(withID: id)?.isPinned ?? false
             commands.append(AtticMenuCommand(pinned ? "Unpin from Top" : "Pin to Top", startsSection: !commands.isEmpty,
                                              identifier: "task-note-menu-pin") {
                 controller.setPinned(!pinned, noteID: id)
@@ -723,7 +723,7 @@ struct TaskNotePage: View {
         }
         if let remove = controller.removeFromTasks {
             commands += TaskNoteConversion.commands(taskID: presenter.taskID,
-                hasWriting: TaskNoteConversion.hasWriting(presenter.taskID, in: ModelContext(model.store.container)),
+                hasWriting: TaskNoteConversion.hasWriting(presenter.taskID, tasks: model.store),
                 isSubtask: model.store.listedRecord(withID: presenter.taskID)?.parentID != nil,
                 add: {}, remove: { remove(presenter.taskID) })
         }
@@ -760,7 +760,7 @@ struct TaskNotePage: View {
         }.identified("task-note-task-add-files"))
         if let remove = controller.removeFromTasks {
             commands += TaskNoteConversion.commands(taskID: presenter.taskID,
-                hasWriting: TaskNoteConversion.hasWriting(presenter.taskID, in: ModelContext(model.store.container)),
+                hasWriting: TaskNoteConversion.hasWriting(presenter.taskID, tasks: model.store),
                 isSubtask: model.store.listedRecord(withID: presenter.taskID)?.parentID != nil,
                 add: {}, remove: { remove(presenter.taskID) })
         }
@@ -950,7 +950,11 @@ struct TaskNotePage: View {
     func reviewCommands() -> [AtticMenuCommand] {
         guard let alternate = model.alternateNotes.first else { return [] }
         // The other note's first words (its title line is the task's).
-        let title = noteStore.note(withID: alternate).map { NoteRowSummary(note: $0, attachments: []).preview } ?? ""
+        let title = noteStore.record(withID: alternate).flatMap { record in
+            noteStore.withStoredDocument(forID: alternate) { stored in
+                NoteRowSummary(title: record.title, stored: stored, attachments: [], body: NoteRowSummary.body(of: stored)).preview
+            }
+        } ?? ""
         var commands: [AtticMenuCommand] = []
         if !title.isEmpty { commands.append(AtticMenuCommand(verbatim: title, isDisabled: true) {}) }
         commands.append(AtticMenuCommand(verbatim: String(localized: "Merge into This Note"),
