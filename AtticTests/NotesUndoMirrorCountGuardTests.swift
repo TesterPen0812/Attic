@@ -541,6 +541,29 @@ final class NotesUndoMirrorCountGuardTests: XCTestCase {
         NotesEditorPage.historyCommands(for: rig.controller).map { ($0.title, !$0.isDisabled) }
     }
 
+    /// What the wait for the library's Redo was waiting on, read at its
+    /// timeout. The controller's recovery worker is private, so "pending"
+    /// is read last, through the wait tests already use: whether
+    /// `waitForRecoveryWork` returns within a second, and after how long.
+    private func redoWaitState(_ rig: Rig, pinned note: UUID) -> String {
+        let controller = rig.controller
+        let items = undoItems(rig)
+        let state = "canRedo=\(controller.canRedoLibrary) canUndoLibrary=\(controller.canUndoLibrary)"
+            + " menu=\(items.map { "\($0.title):\($0.enabled ? "on" : "off")" })"
+            + " pinned=\(String(describing: rig.notes.note(withID: note)?.isPinned))"
+            + " noteRevision=\(rig.notes.revision) recoveryWarnings=\(controller.recoveryWarnings)"
+        let start = ProcessInfo.processInfo.systemUptime
+        let done = XCTestExpectation(description: "recovery work drained")
+        let probe = Task { @MainActor in await controller.waitForRecoveryWork(); done.fulfill() }
+        let drained = XCTWaiter().wait(for: [done], timeout: 1) == .completed
+        probe.cancel()
+        let waited = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+        return "the library's Redo wait timed out: \(state)"
+            + " recoveryWorkDrained=\(drained) afterMs=\(waited)"
+            + " thenCanUndoLibrary=\(controller.canUndoLibrary)"
+            + " thenPinned=\(String(describing: rig.notes.note(withID: note)?.isPinned))"
+    }
+
     /// Notes in front with `note` open in its editor.
     private func openInFront(_ note: UUID, _ rig: Rig) {
         rig.state.selectSection(.notes)
@@ -629,6 +652,7 @@ final class NotesUndoMirrorCountGuardTests: XCTestCase {
             XCTAssertEqual(undoItems(rig).map(\.enabled), [false, true])
             NotesEditorPage.historyCommands(for: rig.controller)[1].action()
             waitForTestOperation("the library's Redo") { rig.controller.canUndoLibrary }
+            if !rig.controller.canUndoLibrary { XCTFail(redoWaitState(rig, pinned: rig.freeNotes[1])) }
             XCTAssertEqual(rig.notes.note(withID: rig.freeNotes[1])?.isPinned, true)
             XCTAssertEqual(undoItems(rig).map(\.title), ["Undo Pin Note", "Redo"])
         }
