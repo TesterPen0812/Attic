@@ -63,6 +63,7 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
                 if takesTheHideTurn, window != nil { openTheHideTurn() }
                 return
             }
+            ladderRestore()
             hideTurnPassesLeft = 0
             holdsLayout = false
             if owesLayout {
@@ -308,7 +309,69 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
             return
         }
         LadderCount.keptPass { AtticOverlayHierarchy.layoutPass { super.layout() } }
-        if !isDrawn, !bounds.isEmpty { holdsLayout = true }
+        if !isDrawn, !bounds.isEmpty {
+            holdsLayout = true
+            if Ladder.concealsPageHosts, ladderIsPage { ladderConcealWhenSettled() }
+        }
+    }
+
+    // MARK: page-boundary last stretch (scratch, never ships)
+    /// A page host (`KeptContentHost.page`): only these are concealed.
+    var ladderIsPage = false
+    private var ladderConcealed = false
+    private var ladderWaiting = false
+    private weak var ladderParent: NSView?
+    private var ladderFrame = NSRect.zero
+
+    /// Conceals the container once the hide has settled: the first time the main run loop is about to wait with
+    /// the host still not drawn and its hide turn closed (after the display cycle that drew its last frame).
+    private func ladderConcealWhenSettled() {
+        guard !ladderConcealed, !ladderWaiting else { return }
+        ladderWaiting = true
+        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, CFIndex.max) { [weak self] obs, _ in
+            let done: Bool = MainActor.assumeIsolated {
+                guard let self else { return true }
+                if self.isDrawn || self.ladderConcealed { self.ladderWaiting = false; return true }
+                if self.hideTurnIsOpen || self.hideTurnPassesLeft > 0 { return false }
+                self.ladderWaiting = false
+                self.ladderConceal()
+                return true
+            }
+            if done { CFRunLoopRemoveObserver(CFRunLoopGetMain(), obs, .commonModes) }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+    }
+
+    private func ladderConceal() {
+        guard let container = superview as? KeptContentContainer else { return }
+        if Ladder.detachPageHosts {
+            guard let parent = container.superview else { return }
+            ladderParent = parent
+            ladderFrame = container.frame
+            container.removeFromSuperview()
+        } else {
+            container.isHidden = true
+        }
+        ladderConcealed = true
+        LadderCount.add(.conceal)
+        LadderCount.add(.mConcealed, 1)
+    }
+
+    /// Put back in the update that draws the host, before the slide's first frame.
+    fileprivate func ladderRestore() {
+        guard ladderConcealed, let container = superview as? KeptContentContainer else { return }
+        if Ladder.detachPageHosts {
+            if let parent = ladderParent {
+                container.frame = ladderFrame
+                parent.addSubview(container)
+            }
+            ladderParent = nil
+        } else {
+            container.isHidden = false
+        }
+        ladderConcealed = false
+        LadderCount.add(.restore)
+        LadderCount.add(.mConcealed, -1)
     }
 
     /// HB-09 (host-boundary.md §5.1, hb09-key-note §1): whether a focus
@@ -523,6 +586,7 @@ struct KeptContentHost<Content: View>: NSViewRepresentable {
         host.autoresizingMask = [.width, .height]
         host.frame = container.bounds
         host.claimsKeyboard = claimsKeyboard
+        host.ladderIsPage = page != nil
         if let page { PanelPageKeyboard.tag(host, .page(page)) }
         container.host = host
         container.addSubview(host)

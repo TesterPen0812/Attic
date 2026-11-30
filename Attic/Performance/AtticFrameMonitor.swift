@@ -73,7 +73,13 @@ enum Ladder {
     static let hiddenOut = cuts.contains("hout")
     static let noRowFocus = cuts.contains("rowfocus")
     static let noRowAX = cuts.contains("rowax")
-    static let known: Set<String> = ["blur", "bars", "panel", "hidden", "shell", "floor", "sibling", "hdis", "hout", "rowfocus", "rowax"]
+    /// page-boundary last stretch (scratch): each page host not drawn is hidden (`hid`, `isHidden` on its container)
+    /// or detached (`det`, the container removed from its superview and kept) once its hide has settled, and put back
+    /// in the update that draws it (`KeptContentHostingView.ladderConceal` / `ladderRestore`).
+    static let hidePageHosts = cuts.contains("hid")
+    static let detachPageHosts = cuts.contains("det")
+    static let concealsPageHosts = hidePageHosts || detachPageHosts
+    static let known: Set<String> = ["blur", "bars", "panel", "hidden", "shell", "floor", "sibling", "hdis", "hout", "rowfocus", "rowax", "hid", "det"]
 
     @MainActor static func start() {
         let unknown = cuts.subtracting(known).sorted()
@@ -99,6 +105,8 @@ enum LadderCount {
         case rootUs1, rootUs2, rootUs3, rootN1, rootN2, rootN3
         case keptRanUs, keptRan, keptHeld, keptNestedUs, keptUC
         case setC, setK, setR, setO, xMoved
+        // last stretch: page hosts concealed now (a level), conceals and restores.
+        case mConcealed, conceal, restore
     }
     nonisolated(unsafe) static var ordinal = 0
     nonisolated(unsafe) static var inRoot = 0
@@ -194,9 +202,12 @@ enum LadderProbe {
         }
         for w in NSApp.windows where w.isVisible {
             guard let root = w.contentView?.superview ?? w.contentView else { continue }
-            var views = 0, blurViews = 0, glassViews = 0
+            var views = 0, blurViews = 0, glassViews = 0, pageHosts = 0, pageHostsHidden = 0
             func visit(_ v: NSView) {
                 views += 1
+                if let c = v as? KeptContentContainer, c.host?.ladderIsPage == true {
+                    pageHosts += 1; if c.isHidden { pageHostsHidden += 1 }
+                }
                 let n = String(describing: type(of: v))
                 if n.contains("AtticVariableBlurView") { blurViews += 1 }
                 if n.contains("Glass") { glassViews += 1 }
@@ -213,7 +224,8 @@ enum LadderProbe {
             }
             if let l = root.layer { walkLayer(l) }
             let line = "LTREE \(label) win=\(type(of: w)) views=\(views) layers=\(layers) blurviews=\(blurViews) backdrops=\(backdrops)"
-                + " glassviews=\(glassViews) glasslayers=\(glassLayers) " + LadderCount.Key.allCases.filter { "\($0)".hasPrefix("m") }
+                + " glassviews=\(glassViews) glasslayers=\(glassLayers) pagehosts=\(pageHosts) pagehostshidden=\(pageHostsHidden) "
+                + LadderCount.Key.allCases.filter { "\($0)".hasPrefix("m") }
                 .map { "\($0)=\(LadderCount.c[$0.rawValue])" }.joined(separator: " ")
             FileHandle.standardError.write(Data((line + "\n").utf8))
         }
