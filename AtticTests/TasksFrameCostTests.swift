@@ -436,3 +436,61 @@ final class FrameCostHost {
         return frames
     }
 }
+
+/// Scratch only (PR 98 swipe-follow round): where the main thread spends a follow frame, sampled
+/// by /usr/bin/sample while a Now-to-Later swipe follows the fingers, the same on trunk and head.
+@MainActor
+final class SwipeFollowSampleProbeTests: XCTestCase {
+    func testSwipeFollowSample() throws {
+        guard ProcessInfo.processInfo.environment["ATTIC_KEY_WINDOW_TESTS"] == "1" else {
+            throw XCTSkip("Hosted timing requires ATTIC_KEY_WINDOW_TESTS=1")
+        }
+        let host = try FrameCostHost()
+        defer { host.close() }
+        host.place(.now)
+        _ = host.swipe(from: .now, steps: 40, dx: -9)
+        host.place(.now)
+        var time: TimeInterval = 1_000_000
+        func send(_ phase: TasksPagerSwipe.Sample.Phase, dx: CGFloat = 0) {
+            time += 1.0 / 120
+            _ = host.model.pagerScrolled(.init(phase: phase, dx: dx, time: time), allowed: true)
+        }
+        _ = host.frame { send(.began) }
+        let out = NSTemporaryDirectory() + "pr98-sample-\(UUID().uuidString).txt"
+        let sampler = Process()
+        sampler.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
+        sampler.arguments = ["\(getpid())", "3", "1", "-mayDie", "-file", out]
+        try sampler.run()
+        let start = Date()
+        var dx: CGFloat = -9
+        var frames: [Double] = []
+        while Date().timeIntervalSince(start) < 3.6 {
+            frames.append(host.frame { send(.changed, dx: dx) })
+            if frames.count % 40 == 0 { dx = -dx }
+        }
+        sampler.waitUntilExit()
+        _ = host.frame { send(.ended) }
+        host.spin(0.8)
+        let sorted = frames.sorted()
+        print("PR98_SAMPLE frames=\(frames.count) median_ms=\(sorted[sorted.count / 2]) exit=\(sampler.terminationStatus)")
+        let text = (try? String(contentsOfFile: out, encoding: .utf8)) ?? ""
+        var inMain = false
+        var mainTotal = 0
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("    ") && trimmed.first?.isNumber == true && trimmed.contains("Thread_") {
+                inMain = trimmed.contains("DispatchQueue_1") || trimmed.contains("main-thread") || trimmed.contains("com.apple.main-thread")
+                if inMain { mainTotal = Int(trimmed.split(separator: " ").first ?? "") ?? 0; print("PR98_SAMPLE_MAIN " + trimmed.prefix(160)) }
+                continue
+            }
+            guard inMain, mainTotal > 0 else { continue }
+            let digits = trimmed.drop { !$0.isNumber }
+            guard let count = Int(digits.prefix { $0.isNumber }), count * 40 >= mainTotal else { continue }
+            let depth = line.prefix { $0 == " " || $0 == "+" || $0 == "!" || $0 == ":" || $0 == "|" }.count
+            print("PR98_SAMPLE_G d=\(depth) " + String(digits.prefix(200)))
+        }
+        if let range = text.range(of: "Sort by top of stack") {
+            for line in text[range.lowerBound...].split(separator: "\n").prefix(45) { print("PR98_SAMPLE_TOP " + line.prefix(170)) }
+        }
+    }
+}
