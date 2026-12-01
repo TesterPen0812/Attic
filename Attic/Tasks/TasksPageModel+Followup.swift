@@ -10,7 +10,7 @@ extension TasksPageModel {
     /// Grouped under Now, then Later (Dropdown content: answers, owner,
     /// 2026-10-24, sheet 3), each group in the store's order.
     func moveChoices(forSubtask id: UUID) -> [AtticTaskPicker.Choice] {
-        let targets = store.moveTargets(forSubtask: id)
+        let targets = store.moveTargetRecords(forSubtask: id)
         let now = targets.filter { $0.listedStatus != .backlog }, later = targets.filter { $0.listedStatus == .backlog }
         return now.map { AtticTaskPicker.Choice(id: $0.id, title: $0.title, group: String(localized: "Now")) }
             + later.map { AtticTaskPicker.Choice(id: $0.id, title: $0.title, group: String(localized: "Backlog")) }
@@ -21,8 +21,8 @@ extension TasksPageModel {
     @discardableResult
     func moveSubtask(_ id: UUID, toTask parentID: UUID) -> CommandOutcome {
         settlePendingCompletionAcknowledgements()
-        guard let task = store.task(withID: id), task.parentID != nil else { return .failed(.taskGone) }
-        let destination = store.task(withID: parentID)?.title ?? ""
+        guard let task = store.record(withID: id), task.parentID != nil else { return .failed(.taskGone) }
+        let destination = store.record(withID: parentID)?.title ?? ""
         let title = task.title
         if renamingSubtaskID == id { cancelSubtaskRename() }
         let outcome = library.moveSubtask(id, toTask: parentID)
@@ -37,7 +37,7 @@ extension TasksPageModel {
     @discardableResult
     func makeStandalone(_ id: UUID) -> CommandOutcome {
         settlePendingCompletionAcknowledgements()
-        guard let task = store.task(withID: id), task.parentID != nil else { return .failed(.taskGone) }
+        guard let task = store.record(withID: id), task.parentID != nil else { return .failed(.taskGone) }
         let title = task.title
         if renamingSubtaskID == id { cancelSubtaskRename() }
         let outcome = library.moveSubtask(id, toTask: nil)
@@ -45,7 +45,7 @@ extension TasksPageModel {
         if focusedSubtaskID == id { focusedSubtaskID = nil }
         selectOnly(id)
         addedRequest = ScrollRequest(id: id)
-        let listed = store.task(withID: id)?.listedStatus == .backlog ? String(localized: "Backlog") : String(localized: "Now")
+        let listed = store.record(withID: id)?.listedStatus == .backlog ? String(localized: "Backlog") : String(localized: "Now")
         showToast(String(localized: "“\(title)” is now a task in \(listed)"))
         return outcome
     }

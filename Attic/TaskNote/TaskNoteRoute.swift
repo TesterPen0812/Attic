@@ -7,6 +7,8 @@ import SwiftUI
 @MainActor
 enum TaskNoteRouteHostCounts {
     static var bodyEvaluations: [PanelPage: Int] = [:]
+    /// Runs of `TaskNotePage.body` (content-scale guards).
+    static var pageBodyEvaluations = 0
 }
 #endif
 

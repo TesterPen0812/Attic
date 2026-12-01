@@ -62,11 +62,22 @@ final class TasksBreadthGuardTests: XCTestCase {
         let press = turn(hosting, pointer, rows.map(\.id), target: tick) { model.completeAcknowledged(tick) { _ in } }
         assertDelivered(press, "press")
         assertOnlyChanged(press, "press")
+        let pressed = model.rows(for: .now).first { $0.id == tick }
+        XCTAssertEqual(pressed?.status, .todo, "harness: the press has not saved yet")
         let save = turn(hosting, pointer, rows.map(\.id), target: tick) {
             model.settlePendingCompletionAcknowledgements(through: tick)
         }
         assertOnlyChanged(save, "save")
+        // The press already drew the tick (a held row is drawn done), so the save changes
+        // nothing the row draws. Its leaf still runs: the leaf builds the row's commands, and
+        // VoiceOver's "Add subtask", "Move up" and "Move down" go with the saved status, which
+        // the save changed (PR 98 fix round 1; the trunk ran it through the task object).
         assertDelivered(save, "save")
+        XCTAssertTrue(save.wrappers.contains(tick), "save: the saved state did not reach the row")
+        XCTAssertEqual(model.rows(for: .now).first { $0.id == tick }?.status, .done, "save: the row's list holds the saved state")
+        XCTAssertNotNil(pressed, "harness: the pressed row was listed")
+        XCTAssertTrue(model.rows(for: .now).first { $0.id == tick }?.model == pressed?.model,
+                      "save: the saved row draws something the pressed row did not, so its leaf had to run")
         let release = turn(hosting, pointer, rows.map(\.id), target: tick) { model.releaseHold(tick) }
         assertOnlyChanged(release, "release")
         XCTAssertFalse(model.listSnapshot(for: .now).sections.open.contains { $0.id == tick }, "the released row left the open rows")
@@ -79,6 +90,123 @@ final class TasksBreadthGuardTests: XCTestCase {
         assertDelivered(priority, "priority")
         XCTAssertEqual(TasksCellBodyCounts.leafModels[TasksRowID(tab: .now, id: edited)]?.priority, .high,
                        "the edited row drew its new priority")
+    }
+
+    /// PR 98 fix round 1: a row's VoiceOver actions follow its saved status. "Add subtask",
+    /// "Move up" and "Move down" are offered on an unfinished row only. A held tick draws the
+    /// row done at the press and a reopen draws it open at the press; both save 20 ms later.
+    /// A leaf that took the status from the store at the press, and does not run at the save,
+    /// keeps the old status's actions until something else redraws it.
+    func testARowsVoiceOverActionsFollowTheSavedStatusAfterAHeldTickAndAReopen() throws {
+        // The hosted tree is built only once an assistive client is present: empty when this test
+        // ran alone (run 46407386942), full inside the whole suite (run 46387711058). Ask for it as
+        // VoiceOver does, so the tree is full however the test is run, and every read below must
+        // find the row (PR 98 fix round 2).
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        let previous = NSApp.accessibilityAttributeValue(enhanced)
+        NSApp.accessibilitySetValue(true, forAttribute: enhanced)
+        defer { NSApp.accessibilitySetValue(previous, forAttribute: enhanced) }
+        let store = try makeStore(open: 4)
+        let finished = try XCTUnwrap(store.create(title: "Finished task"))
+        XCTAssertTrue(store.setStatus(.done, for: finished))
+        let reopened = finished.id
+        var services = TasksPageServices()
+        services.acknowledgementDelay = .seconds(25)
+        services.doneHold = .seconds(25)
+        let model = TasksPageModel(library: AtticLibrary(tasks: store), services: services)
+        model.completedTodayExpanded = true
+        let pointer = TasksPointer()
+        let hosting = page(model, store, pointer: pointer)
+        let rows = model.rows(for: .now)
+        let ids = rows.map(\.id) + [reopened]
+        XCTAssertTrue(model.reorders(on: .now), "harness: Now is in manual order, so Move up and Move down are offered")
+        let unfinishedOnly = ["Add subtask", "Move up", "Move down"]
+        // The names the row's leaf last handed VoiceOver (`atticTaskAccessibilityActions`), and
+        // the names the hosted accessibility tree offers on the row. The tree also holds the
+        // row's other actions (its date, tags and status controls), in its own order, so the
+        // two agree on every leaf name and on the unfinished-only ones (run 46387711058).
+        func actions(_ id: UUID) -> [String] { TasksCellBodyCounts.leafActionNames[TasksRowID(tab: .now, id: id)] ?? [] }
+        func spoken(_ id: UUID) -> [String] {
+            guard let title = store.listedRecord(withID: id)?.title else { return [] }
+            return rowActionNames(titled: title, in: hosting)
+        }
+        func assertSpokenMatches(_ id: UUID, _ step: String) {
+            let read = spoken(id), built = actions(id)
+            print("PR98_AX_READ step=\(step) found=\(!read.isEmpty) names=\(read)")
+            // The tree must be populated here: a check that reads nothing checks nothing.
+            XCTAssertFalse(read.isEmpty, "\(step): the hosted accessibility tree exposes the row")
+            XCTAssertTrue(Set(built).isSubset(of: Set(read)), "\(step): the tree offers every action the leaf built (\(built) in \(read))")
+            for name in unfinishedOnly {
+                XCTAssertEqual(read.contains(name), built.contains(name), "\(step): the tree and the leaf agree on \(name) (\(read))")
+            }
+        }
+
+        // Controls: the reader finds an untouched open row's actions, and the done row's.
+        let tick = rows[1].id
+        let control = rows[3].id
+        XCTAssertTrue(actions(control).contains("Add subtask"), "harness: an open row offers Add subtask (read \(actions(control)))")
+        XCTAssertTrue(actions(tick).contains("Complete"), "harness: the row to tick was found (read \(actions(tick)))")
+        // The done row need not be drawn yet (run 46387711058 found no leaf for it here); the
+        // reopen below draws it in the open rows, and its checks are the ones that count.
+        print("PR98_DONE_ROW_BEFORE leaf=\(actions(reopened)) tree=\(spoken(reopened))")
+
+        // A held tick: drawn done at the press, saved at the settle.
+        let press = turn(hosting, pointer, ids, target: tick) { model.completeAcknowledged(tick) { _ in } }
+        XCTAssertTrue(press.leaves.contains(tick), "harness: the press drew the tick")
+        XCTAssertEqual(store.record(withID: tick)?.status, .todo, "harness: the press has not saved yet")
+        let save = turn(hosting, pointer, ids, target: tick) {
+            _ = model.settlePendingCompletionAcknowledgements(through: tick)
+        }
+        XCTAssertEqual(store.record(withID: tick)?.status, .done, "harness: the settle saved the tick")
+        let ticked = actions(tick)
+        XCTAssertTrue(ticked.contains("Mark as not done"), "harness: the held row is still drawn (read \(ticked))")
+        for name in unfinishedOnly {
+            XCTAssertFalse(ticked.contains(name),
+                           "held tick: the saved done row still offers \(name) (leaf ran at the save: \(save.leaves.contains(tick)); read \(ticked))")
+        }
+        assertSpokenMatches(tick, "held tick")
+
+        // A reopen: drawn open at the press, saved at the settle.
+        let reopen = turn(hosting, pointer, ids, target: reopened) { model.toggleDoneAcknowledged([reopened]) { _ in } }
+        XCTAssertTrue(reopen.leaves.contains(reopened), "harness: the press drew the reopened row")
+        XCTAssertEqual(store.listedRecord(withID: reopened)?.status, .done, "harness: the reopen has not saved yet")
+        let reopenSave = turn(hosting, pointer, ids, target: reopened) {
+            _ = model.settlePendingCompletionAcknowledgements()
+        }
+        XCTAssertEqual(store.record(withID: reopened)?.status, .todo, "harness: the settle saved the reopen")
+        let opened = actions(reopened)
+        XCTAssertTrue(opened.contains("Complete"), "harness: the reopened row is drawn open (read \(opened))")
+        for name in unfinishedOnly {
+            XCTAssertTrue(opened.contains(name),
+                          "reopen: the saved open row does not offer \(name) (leaf ran at the save: \(reopenSave.leaves.contains(reopened)); read \(opened))")
+        }
+        assertSpokenMatches(reopened, "reopen")
+    }
+
+    /// The custom action names of the drawn row whose spoken label starts with `title`
+    /// (`AtticTaskRowModel.accessibilityDescription`: the title, then the state), read from the
+    /// hosted accessibility tree as VoiceOver reads it; empty when the tree does not expose the
+    /// row (the borderless, never-shown rig window read nothing in run 46378221232).
+    private func rowActionNames(titled title: String, in hosting: NSView) -> [String] {
+        var seen = Set<ObjectIdentifier>()
+        func search(_ object: AnyObject) -> [String]? {
+            guard seen.insert(ObjectIdentifier(object)).inserted, let element = object as? NSObject else { return nil }
+            func value(_ name: String) -> Any? {
+                let selector = NSSelectorFromString(name)
+                return element.responds(to: selector) ? element.perform(selector)?.takeUnretainedValue() : nil
+            }
+            if let label = value("accessibilityLabel") as? String, label.hasPrefix(title + ","),
+               let actions = value("accessibilityCustomActions") as? [NSAccessibilityCustomAction], !actions.isEmpty {
+                return actions.map(\.name)
+            }
+            for child in value("accessibilityChildren") as? [Any] ?? [] {
+                if let found = search(child as AnyObject) { return found }
+            }
+            return nil
+        }
+        if let found = search(hosting) { return found }
+        guard let window = hosting.window else { return [] }
+        return search(window) ?? []
     }
 
     /// The lead's condition 2 at the large seed: after every row of the

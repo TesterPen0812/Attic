@@ -374,6 +374,13 @@ extension TaskNoteConversion {
     private(set) static var writingContextReadCount = 0
     #endif
 
+    /// The same check through a fresh context of the task store's container, for a command that
+    /// runs outside any view body (a menu being built, a handler). A row's body never calls it.
+    @MainActor
+    static func hasWriting(_ taskID: UUID, tasks: TaskStore) -> Bool {
+        hasWriting(taskID, in: ModelContext(tasks.container))
+    }
+
     static func hasWriting(_ taskID: UUID, in context: ModelContext) -> Bool {
         #if DEBUG
         writingContextReadCount += 1

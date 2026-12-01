@@ -894,7 +894,8 @@ final class TaskPerformanceGateTests: XCTestCase {
         }
         XCTAssertEqual(page.selection, [listedID], "The newest deleted replica excludes its logical family")
         XCTAssertEqual(store.doneIndividualLookupFetches, 0)
-        XCTAssertEqual(store.doneBatchLookupFetches, 1)
+        // The reload read the Done log's records; the selection asks them, not the store again.
+        XCTAssertEqual(store.doneBatchLookupFetches, 0)
     }
 
     func testR04BulkAcknowledgementsRollBackEveryReplicaAndPreserveOneUndoStep() async throws {

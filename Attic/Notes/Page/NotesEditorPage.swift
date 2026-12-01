@@ -1234,7 +1234,7 @@ struct NotesEditorPage: View {
             let known = controller.liveLibraryModel?.itemFacts(taskID: taskID, noteID: noteID, store: noteStore)
             return TaskNoteConversion.commands(taskID: taskID,
                 hasWriting: known?.hasWriting ?? TaskNoteConversion.hasWriting(taskID, in: ModelContext(noteStore.container)),
-                isSubtask: known?.isSubtask ?? (taskStore?.listedTask(withID: taskID)?.parentID != nil),
+                isSubtask: known?.isSubtask ?? (taskStore?.listedRecord(withID: taskID)?.parentID != nil),
                 add: {}, remove: { remove(taskID) })
         }
         guard controller.makeTaskFromNote != nil else { return [] }
@@ -1256,7 +1256,7 @@ struct NotesEditorPage: View {
         // An item in Tasks filters by its task's live tags (the plan's
         // effective item tags); an ordinary note by its own.
         let known = stored?.taskID.flatMap { controller.liveLibraryModel?.itemFacts(taskID: $0, noteID: id, store: noteStore) }
-        let tags = (known != nil ? known?.tags : stored?.taskID.flatMap { taskStore?.listedTask(withID: $0)?.tags })
+        let tags = (known != nil ? known?.tags : stored?.taskID.flatMap { taskStore?.listedRecord(withID: $0)?.tags })
             ?? stored?.tags ?? []
         // A dimmed row says why (one-item plan, "Menus and keyboard").
         let notSaved = String(localized: "Not saved yet")

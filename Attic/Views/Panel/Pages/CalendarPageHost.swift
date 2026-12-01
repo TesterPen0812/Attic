@@ -228,7 +228,7 @@ struct CalendarPageHost: View {
             rename: { [store] id, title in CalendarAgendaCommands.rename(id, to: title, store: store) },
             removeFromTasks: taskNotes?.removeFromTasks,
             canRemoveFromTasks: { id in
-                store.listedTask(withID: id)?.parentID == nil && taskNotes?.canRemoveFromTasks?(id) == true
+                store.listedRecord(withID: id)?.parentID == nil && taskNotes?.canRemoveFromTasks?(id) == true
             },
             addFiles: taskNotes.map { services in
                 { id in
@@ -254,21 +254,21 @@ enum CalendarAgendaCommands {
 
     @MainActor
     static func toggleDone(_ id: UUID, store: TaskStore) {
-        guard let task = store.listedTask(withID: id) else { return }
+        guard let task = store.listedRecord(withID: id) else { return }
         if let library = store.commandLibrary {
             _ = task.status == .done ? AtticSounds.play(.undone, after: library.reopenTasks([id], in: history))
                 : AtticSounds.play(.done, after: library.completeTask(id, in: history))
         } else {
-            _ = store.setStatus(task.status == .done ? .todo : .done, for: task)
+            _ = store.setStatus(task.status == .done ? .todo : .done, forID: id)
         }
     }
 
     @MainActor
     static func rename(_ id: UUID, to title: String, store: TaskStore) -> Bool {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let task = store.task(withID: id) else { return false }
+        guard !trimmed.isEmpty, let task = store.record(withID: id) else { return false }
         guard trimmed != task.title else { return true }
         if let library = store.commandLibrary { return library.updateTask(id, title: trimmed, in: history).isApplied }
-        return store.rename(task, to: trimmed)
+        return store.rename(id: id, to: trimmed)
     }
 }
