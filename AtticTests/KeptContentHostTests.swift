@@ -966,3 +966,81 @@ extension KeptContentHostTests {
         try lifeCycle(laysOutOnLeave: false)
     }
 }
+
+// MARK: - The parking window (page-detach round 3)
+
+@MainActor
+extension KeptContentHostTests {
+    /// The parking window is never shown: it has no window-server window
+    /// (so no capture, Mission Control or window cycling sees it), even
+    /// when asked to order in; it never becomes key or main; it is in no
+    /// Window menu and not among the app's accessibility windows. It keeps
+    /// the served window's screen, scale and color space, and follows a
+    /// change of them and of its appearance (the window's or the app's)
+    /// while a page waits in it.
+    func testPWTheParkingWindowIsNeverShownAndKeepsTheServedWindowsBackingAndAppearance() throws {
+        let screen = try XCTUnwrap(NSScreen.main, "harness: a screen")
+        let served = NSWindow(contentRect: CGRect(x: screen.frame.midX, y: screen.frame.midY, width: 300, height: 200),
+                              styleMask: [.borderless], backing: .buffered, defer: true)
+        served.isReleasedWhenClosed = false
+        defer { served.close() }
+        let root = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        served.contentView = root
+        let slot = NSView(frame: root.bounds)
+        root.addSubview(slot)
+        let container = NSView(frame: slot.bounds)
+        slot.addSubview(container)
+        let berth = KeptPageParkingWindow.berth(serving: served, for: container, from: slot)
+        berth.addSubview(container)
+        defer { container.removeFromSuperview(); berth.leave() }
+        let parking = try XCTUnwrap(container.window as? KeptPageParkingWindow, "the container waits in a parking window")
+        XCTAssertTrue(parking.served === served)
+
+        parking.orderFront(nil)
+        parking.orderFrontRegardless()
+        parking.makeKeyAndOrderFront(nil)
+        parking.order(.above, relativeTo: 0)
+        XCTAssertFalse(parking.isVisible, "never ordered in")
+        XCTAssertLessThanOrEqual(parking.windowNumber, 0, "no window-server window: no capture, Mission Control or cycling")
+        XCTAssertFalse(parking.canBecomeKey)
+        XCTAssertFalse(parking.canBecomeMain)
+        XCTAssertFalse(parking.isKeyWindow)
+        XCTAssertTrue(parking.isExcludedFromWindowsMenu, "not in the Window menu")
+        XCTAssertTrue(parking.collectionBehavior.contains(.ignoresCycle), "not in window cycling")
+        XCTAssertTrue(parking.collectionBehavior.contains(.transient), "not in Mission Control")
+        let axWindows = NSApp.accessibilityWindows() ?? []
+        XCTAssertFalse(axWindows.contains { ($0 as AnyObject) === parking }, "not among the app's accessibility windows")
+
+        print("PW backing served scale=\(served.backingScaleFactor) space=\(served.colorSpace?.localizedName ?? "nil") screen=\(served.screen.map { NSStringFromRect($0.frame) } ?? "nil") | parking scale=\(parking.backingScaleFactor) space=\(parking.colorSpace?.localizedName ?? "nil") screen=\(parking.screen.map { NSStringFromRect($0.frame) } ?? "nil") | main scale=\(screen.backingScaleFactor)")
+        XCTAssertTrue(parking.screen === served.screen, "on the served window's screen")
+        XCTAssertEqual(parking.backingScaleFactor, served.backingScaleFactor, "the served window's scale")
+        XCTAssertEqual(parking.colorSpace, served.colorSpace, "the served window's color space")
+        XCTAssertEqual(container.window?.backingScaleFactor, served.backingScaleFactor, "the parked view has the served window's scale")
+
+        // The served window takes another color space, and moves (to another screen where there is one).
+        served.colorSpace = served.colorSpace == .sRGB ? .displayP3 : .sRGB
+        NotificationCenter.default.post(name: NSWindow.didChangeBackingPropertiesNotification, object: served)
+        XCTAssertEqual(parking.colorSpace, served.colorSpace, "follows a color space change")
+        let target = NSScreen.screens.first { $0 !== served.screen } ?? screen
+        served.setFrameOrigin(CGPoint(x: target.frame.midX - 40, y: target.frame.midY - 40))
+        NotificationCenter.default.post(name: NSWindow.didChangeScreenNotification, object: served)
+        XCTAssertEqual(parking.frame, served.frame, "follows a move")
+        XCTAssertTrue(parking.screen === served.screen, "follows a move to another screen")
+        XCTAssertEqual(parking.backingScaleFactor, served.backingScaleFactor, "keeps the scale after a move")
+
+        // Light and dark: the window's own appearance, then the app's.
+        func name(_ view: NSView) -> NSAppearance.Name? { view.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) }
+        let start = name(slot)
+        let flip: NSAppearance.Name = start == .darkAqua ? .aqua : .darkAqua
+        served.appearance = NSAppearance(named: flip)
+        XCTAssertEqual(name(slot), flip, "harness: the slot takes the window's appearance")
+        XCTAssertEqual(name(container), flip, "a parked view follows the window's appearance change")
+        served.appearance = nil
+        XCTAssertEqual(name(container), start, "and back")
+        let app = NSApp.appearance
+        defer { NSApp.appearance = app }
+        NSApp.appearance = NSAppearance(named: flip)
+        waitForTestOperation("the slot takes the app's appearance") { name(slot) == flip }
+        XCTAssertEqual(name(container), flip, "a parked view follows the app's appearance change")
+    }
+}

@@ -315,7 +315,7 @@ final class PanelIntegrationTests: XCTestCase {
     }
 
     private func pageWideViews(_ name: String, in root: NSView) -> [NSView] {
-        (root.className.hasSuffix(name) ? [root] : []) + root.atticSubviewsWithDetachedPages.flatMap { pageWideViews(name, in: $0) }
+        (root.className.hasSuffix(name) ? [root] : []) + root.atticSubviewsWithParkedPages.flatMap { pageWideViews(name, in: $0) }
     }
 
     /// PR 69 fix round 1, item 3: a size change that is no drag reaches the

@@ -557,7 +557,7 @@ final class HiddenPagesCountersTests: XCTestCase {
                !found.contains(where: { $0 === scroll }) {
                 found.append(scroll)
             }
-            view.atticSubviewsWithDetachedPages.forEach(walk)
+            view.atticSubviewsWithParkedPages.forEach(walk)
         }
         walk(root)
         return found
@@ -953,7 +953,7 @@ final class HiddenPagesCountersTests: XCTestCase {
     /// Calendar's kept page host, if it has one (P1-b).
     private func calendarHost(_ rig: Rig) -> KeptContentHostingView? {
         func hosts(_ view: NSView) -> [KeptContentHostingView] {
-            ((view as? KeptContentHostingView).map { [$0] } ?? []) + view.atticSubviewsWithDetachedPages.flatMap(hosts)
+            ((view as? KeptContentHostingView).map { [$0] } ?? []) + view.atticSubviewsWithParkedPages.flatMap(hosts)
         }
         return hosts(rig.content).first { PanelPageKeyboard.membership(of: $0) == .page(.calendar) }
     }
@@ -1029,7 +1029,7 @@ final class HiddenPagesCountersTests: XCTestCase {
         case .canvas:
             func walk(_ view: NSView) {
                 if view is DrawBoardView { found[ObjectIdentifier(view)] = view }
-                view.atticSubviewsWithDetachedPages.forEach(walk)
+                view.atticSubviewsWithParkedPages.forEach(walk)
             }
             walk(rig.content)
         case .tasks:
@@ -1085,7 +1085,7 @@ final class HiddenPagesCountersTests: XCTestCase {
     /// moves by the step would pass for a page that stays too narrow.)
     private func pageWideWidths(of page: PanelPage, _ rig: Rig) -> [CGFloat] {
         func find(_ name: String, in view: NSView) -> [NSView] {
-            (view.className.hasSuffix(name) ? [view] : []) + view.atticSubviewsWithDetachedPages.flatMap { find(name, in: $0) }
+            (view.className.hasSuffix(name) ? [view] : []) + view.atticSubviewsWithParkedPages.flatMap { find(name, in: $0) }
         }
         switch page {
         case .tasks:
@@ -1106,7 +1106,7 @@ final class HiddenPagesCountersTests: XCTestCase {
     /// hidden page's frame.
     private func calendarContainerWidths(_ rig: Rig) -> [CGFloat] {
         func find(_ view: NSView) -> [NSView] {
-            (view is KeptContentContainer ? [view] : []) + view.atticSubviewsWithDetachedPages.flatMap(find)
+            (view is KeptContentContainer ? [view] : []) + view.atticSubviewsWithParkedPages.flatMap(find)
         }
         return find(rig.content).filter { view in
             guard let host = (view as? KeptContentContainer)?.host else { return false }
@@ -1260,7 +1260,7 @@ final class HiddenPagesCountersTests: XCTestCase {
             if let host = view as? KeptContentHostingView, host.isDrawn, !host.isHiddenOrHasHiddenAncestor {
                 found.append(host.bounds.width)
             }
-            view.atticSubviewsWithDetachedPages.forEach(walk)
+            view.atticSubviewsWithParkedPages.forEach(walk)
         }
         walk(rig.content)
         return found
@@ -2070,7 +2070,7 @@ extension HiddenPagesCountersTests {
                let document = scroll.documentView, document.bounds.height > scroll.contentView.bounds.height + 200 {
                 found.append(scroll)
             }
-            view.atticSubviewsWithDetachedPages.forEach(walk)
+            view.atticSubviewsWithParkedPages.forEach(walk)
         }
         walk(rig.content)
         return try XCTUnwrap(found.first, "harness: the Tasks Now list is long enough to scroll")
@@ -2084,7 +2084,7 @@ extension HiddenPagesCountersTests {
                PanelPageKeyboard.membership(of: host) == .page(.calendar) {
                 origins.append(scroll.contentView.bounds.origin.y)
             }
-            view.atticSubviewsWithDetachedPages.forEach(walk)
+            view.atticSubviewsWithParkedPages.forEach(walk)
         }
         walk(rig.content)
         return origins
@@ -2522,7 +2522,7 @@ extension HiddenPagesCountersTests {
 
     private func editors(_ rig: Rig) -> [NoteEditorTextView] {
         func walk(_ view: NSView) -> [NoteEditorTextView] {
-            ((view as? NoteEditorTextView).map { [$0] } ?? []) + view.atticSubviewsWithDetachedPages.flatMap(walk)
+            ((view as? NoteEditorTextView).map { [$0] } ?? []) + view.atticSubviewsWithParkedPages.flatMap(walk)
         }
         return walk(rig.content)
     }
@@ -2763,7 +2763,7 @@ extension HiddenPagesCountersTests {
     /// A page's kept host, if it has one.
     private func keptHost(_ page: PanelPage, _ rig: Rig) -> KeptContentHostingView? {
         func hosts(_ view: NSView) -> [KeptContentHostingView] {
-            ((view as? KeptContentHostingView).map { [$0] } ?? []) + view.atticSubviewsWithDetachedPages.flatMap(hosts)
+            ((view as? KeptContentHostingView).map { [$0] } ?? []) + view.atticSubviewsWithParkedPages.flatMap(hosts)
         }
         return hosts(rig.content).first { PanelPageKeyboard.membership(of: $0) == .page(page) }
     }
@@ -3540,7 +3540,7 @@ extension HiddenPagesCountersTests {
     }
 }
 
-// MARK: - A hidden page leaves the window (page-detach-30nov-brief.md)
+// MARK: - A hidden page parks out of the panel's tree (page-detach-30nov-brief.md)
 
 extension HiddenPagesCountersTests {
     /// A page's kept host, found in the window (so while it is shown).
@@ -3563,26 +3563,36 @@ extension HiddenPagesCountersTests {
         return found
     }
 
-    private func assertLeftTheWindow(_ page: PanelPage, _ host: KeptContentHostingView?, _ label: String,
-                                     file: StaticString = #filePath, line: UInt = #line) {
+    /// Hidden and settled: out of the panel's tree, in a berth of the
+    /// parking window that serves the panel, never with no window.
+    private func assertParked(_ page: PanelPage, _ host: KeptContentHostingView?, _ rig: Rig, _ label: String,
+                              file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertNotNil(host, "\(label): hidden \(page)'s host is kept", file: file, line: line)
-        XCTAssertNil(host?.window, "\(label): hidden and settled, \(page)'s host is out of the window", file: file, line: line)
+        let parking = host?.window as? KeptPageParkingWindow
+        XCTAssertNotNil(parking, "\(label): hidden and settled, \(page)'s host waits in a parking window", file: file, line: line)
+        XCTAssertTrue(parking?.served === rig.panel, "\(label): the parking window serves the panel", file: file, line: line)
         XCTAssertNotNil(host?.superview, "\(label): \(page)'s host stays in its container", file: file, line: line)
-        XCTAssertNil(host?.superview?.superview, "\(label): \(page)'s container left its slot", file: file, line: line)
+        XCTAssertTrue(host?.superview?.superview is KeptPageBerth, "\(label): \(page)'s container left its slot for a berth",
+                      file: file, line: line)
+        XCTAssertFalse(host.map { $0.isDescendant(of: rig.content) } ?? true, "\(label): \(page) is out of the panel's tree",
+                       file: file, line: line)
+        XCTAssertFalse(host?.isInteractive ?? true, "\(label): a parked host is never in use", file: file, line: line)
+        XCTAssertLessThanOrEqual(parking?.windowNumber ?? 1, 0, "\(label): the parking window has no window-server window",
+                                 file: file, line: line)
     }
 
-    /// PD1 (brief: the DET arm; items 2 and 4). Hidden behind Tasks and
-    /// settled, each page's host is out of the window and alive in its
-    /// container. The switch puts the same host back in the update that
+    /// PD1 (brief items 2 and 4; round 2 ruling, PW). Hidden behind Tasks
+    /// and settled, each page's host is parked out of the panel's tree and
+    /// alive in its container. The switch puts the same host back in the update that
     /// draws it, filling its slot, and Notes arrives built: no row of its
     /// library runs. (Its lifetime past a dock-back: `PanelPullOutTests`.)
-    func testPD1AHiddenPageLeavesTheWindowAndIsBackBuiltInTheUpdateThatDrawsIt() throws {
+    func testPD1AHiddenPageParksAndIsBackBuiltInTheUpdateThatDrawsIt() throws {
         let pages = [PanelPage.notes, .calendar, .canvas]
         try withRig { rig in
             let hosts = pageHosts(pages, rig)
             for page in pages {
                 let host = hosts[page]
-                assertLeftTheWindow(page, host, "PD1")
+                assertParked(page, host, rig, "PD1")
                 let container = host?.superview
                 let shellBefore = Self.shellRuns
                 let before = snapshot(rig)
@@ -3608,13 +3618,13 @@ extension HiddenPagesCountersTests {
                 }
                 pump(rig.content, rig.panel)
                 show(.tasks, rig)
-                assertLeftTheWindow(page, host, "PD1 again")
+                assertParked(page, host, rig, "PD1 again")
             }
         }
     }
 
-    /// PD2 (brief item 2): a page hidden through a live resize stays out
-    /// of the window through every step and the release, and the layout it
+    /// PD2 (brief item 2): a page hidden through a live resize stays
+    /// parked through every step and the release, and the layout it
     /// owes lands in the update that draws it: its first frame shown has the
     /// final size (as RZ3 reads it).
     func testPD2APageHiddenThroughAResizeHasTheSizeInItsFirstFrameBack() throws {
@@ -3630,7 +3640,7 @@ extension HiddenPagesCountersTests {
                 resize(rig, to: dragSize(start, step: step))
                 oneFrame(rig)
                 for page in pages where step == 1 || step == Self.dragSteps {
-                    assertLeftTheWindow(page, hosts[page], "PD2 step \(step)")
+                    assertParked(page, hosts[page], rig, "PD2 step \(step)")
                 }
             }
             release(rig)
@@ -3639,19 +3649,20 @@ extension HiddenPagesCountersTests {
                 return rig.state.retainedPageSizeDuringLiveResize == nil
             }
             pump(rig.content, rig.panel)
-            for page in pages { assertLeftTheWindow(page, hosts[page], "PD2 after the release") }
+            for page in pages { assertParked(page, hosts[page], rig, "PD2 after the release") }
             let grown = dragSize(start, step: Self.dragSteps).width - start.width
             for page in pages { assertFirstShownFrameTookTheSize(page, rig, before: before, grown: grown, "PD2") }
         }
     }
 
-    /// PD3 (brief item 4): a page out of the window takes the window's
-    /// appearance and scale when it is back. The appearance changes while
-    /// Notes is away; Notes' views have it in its first frame shown.
-    func testPD3APageBackInTheWindowTakesTheAppearanceChangedWhileItWasAway() throws {
+    /// PD3 (brief item 4): a parked page follows an appearance change while
+    /// it waits, and has the window's appearance and scale when it is back.
+    /// The appearance changes while Notes is parked; Notes has it before it
+    /// is shown, and its views have it in its first frame shown.
+    func testPD3AParkedPageFollowsTheAppearanceChangedWhileItWaits() throws {
         try withRig { rig in
             let hosts = pageHosts([.notes], rig)
-            assertLeftTheWindow(.notes, hosts[.notes], "PD3")
+            assertParked(.notes, hosts[.notes], rig, "PD3")
             let previous = rig.content.appearance
             defer { rig.content.appearance = previous }
             let shownName = rig.content.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua])
@@ -3659,7 +3670,9 @@ extension HiddenPagesCountersTests {
             rig.content.appearance = NSAppearance(named: other)
             oneFrame(rig)
             pump(rig.content, rig.panel)
-            assertLeftTheWindow(.notes, hosts[.notes], "PD3 after the change")
+            assertParked(.notes, hosts[.notes], rig, "PD3 after the change")
+            XCTAssertEqual(hosts[.notes]?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), other,
+                           "PD3: parked Notes follows the appearance change before it is shown")
             let shellBefore = Self.shellRuns
             rig.state.switchPage(to: PanelPage.notes.section, motion: .instant)
             var seen: (host: NSAppearance.Name?, scroll: [NSAppearance.Name?], scale: CGFloat?)?

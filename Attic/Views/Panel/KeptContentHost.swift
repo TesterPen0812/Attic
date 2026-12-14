@@ -10,12 +10,12 @@ import SwiftUI
 ///
 /// The rules (§4.2): the host takes the live size, gets no new root view
 /// while it is not shown, and takes no clicks and answers no accessibility
-/// queries while it is not. A tab host is always attached to the window. A
-/// shell page's host (Notes, Calendar, Draw) leaves the window once its hide
-/// has settled and is put back in the update that draws it
-/// (`detachment`; page-detach-30nov-brief.md). `isHidden` is never
-/// used: it measured worse than leaving the window (page-boundary-30nov.md,
-/// "Hide and detach").
+/// queries while it is not. A tab host always stays in its slot. A shell
+/// page's host (Notes, Calendar, Draw) parks out of the panel root's tree
+/// once its hide has settled, in a window never ordered in, and is back in
+/// its slot in the update that draws it (`parking`;
+/// page-detach-30nov-brief.md). `isHidden` is never used: it measured worse
+/// than taking the page out (page-boundary-30nov.md, "Hide and detach").
 final class KeptContentHostingView: NSHostingView<AnyView> {
     /// Whether the content takes part in input and accessibility: the tab
     /// selected on the active page (host-boundary.md §4.2, HB-01). Drawn is
@@ -67,12 +67,11 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
                 if takesTheHideTurn, window != nil { openTheHideTurn() }
                 return
             }
-            // Back in the window first, in the update that draws it: the
-            // owed pass below then takes the window's size and environment
-            // before the slide's first frame, and the claim that follows
-            // (`isInteractive`, set after this in `updateNSView`) finds it
-            // in its window.
-            reattach()
+            // Back in its slot first, in the update that draws it: the owed
+            // pass below then takes the slot's size before the slide's first
+            // frame, and the claim that follows (`isInteractive`, set after
+            // this in `updateNSView`) finds it in the panel.
+            bringBack()
             hideTurnPassesLeft = 0
             holdsLayout = false
             if owesLayout {
@@ -207,18 +206,20 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
         claimsAtFirstFrame = false
     }
 
-    /// A host taken out of its window stops waiting.
+    /// A host taken out of its window, or parked, stops waiting.
     /// A host made already in use never turns into use: once it has a
     /// window it comes into use the same way, with its claim deferred to
     /// its first frame, when its content takes keys (a claim at the attach
     /// gave first responder that no key reached; hb-step1/pr41-c).
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil, joinLink != nil {
+        // A parked host is in no window of use (`KeptPageParkingWindow`).
+        let inUseWindow = window.map { !($0 is KeptPageParkingWindow) } ?? false
+        if !inUseWindow, joinLink != nil {
             stopJoining()
             isAccessible = isInteractive
         }
-        if window != nil, isInteractive, !cameIntoUse {
+        if inUseWindow, isInteractive, !cameIntoUse {
             cameIntoUse = true
             joinAccessibilityAfterTheFirstFrame(claiming: true)
         }
@@ -307,41 +308,46 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
         AtticOverlayHierarchy.layoutPass { super.layout() }
         if !isDrawn, !bounds.isEmpty {
             holdsLayout = true
-            detachWhenSettled()
+            parkWhenSettled()
         }
     }
 
-    // MARK: A hidden page leaves the window (page-detach-30nov-brief.md)
+    // MARK: A hidden page parks out of the root's tree (page-detach-30nov-brief.md)
 
-    /// The hold of a shell page's host (`KeptContentHost.page`): set, the
-    /// host's container leaves the window once its hide has settled and is
-    /// put back in the update that draws it. A size write then reaches no
-    /// view of a page that is not shown (page-boundary-30nov.md, "Hide and
-    /// detach": Resize Notes 18.2 ms a write against 26.5, Air, macOS 26,
-    /// 60 Hz). The page stays built: its graph, views and state are kept,
-    /// so the switch draws it warm. Nil for a tab host, which stays.
-    weak var detachment: KeptContentDetachment?
-    private var waitsToDetach = false
+    /// The parking of a shell page's host (`KeptContentHost.page`): set, the
+    /// host's container leaves the panel root's view tree once its hide has
+    /// settled, for a window of ours that is never ordered in
+    /// (`KeptPageParkingWindow`), and is back in its slot in the update
+    /// that draws it. A size write then reaches no view of a page that is
+    /// not shown (page-detach-handover-r2.md: Resize Notes 19.6 ms a write
+    /// against 25.7, Air, macOS 26, 60 Hz). The page is never without a
+    /// window, so SwiftUI never takes it for gone: no `.onDisappear`,
+    /// `.onAppear` or `.task` in it runs on a hide or a show, as when it
+    /// stayed in its slot (KeptContentHostTests, test L). It stays built:
+    /// its graph, views and state are kept, so the switch draws it warm.
+    /// Nil for a tab host, which stays.
+    weak var parking: KeptPageParking?
+    private var waitsToPark = false
 
-    /// Leaves at the first time the main run loop is about to wait with the
+    /// Parks at the first time the main run loop is about to wait with the
     /// host still not drawn and its hide's turn closed: after the display
     /// cycle that drew its last frame, and after the hide gave up the
-    /// keyboard (`releaseKeyboard`, in the update that hid it). Leaving
+    /// keyboard (`releaseKeyboard`, in the update that hid it). Parking
     /// never moves the keyboard: while a view in the page still holds it,
-    /// the page stays (`KeptContentHostCounts.detachRefusals`).
-    private func detachWhenSettled() {
-        guard let detachment, !detachment.isDetached, !waitsToDetach else { return }
-        waitsToDetach = true
+    /// the page stays (`KeptContentHostCounts.parkRefusals`).
+    private func parkWhenSettled() {
+        guard let parking, !parking.isParked, !waitsToPark else { return }
+        waitsToPark = true
         let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, CFIndex.max) { [weak self] observer, _ in
             let done: Bool = MainActor.assumeIsolated {
                 guard let self else { return true }
-                guard !self.isDrawn, self.detachment?.isDetached == false else {
-                    self.waitsToDetach = false
+                guard !self.isDrawn, self.parking?.isParked == false else {
+                    self.waitsToPark = false
                     return true
                 }
                 if self.hideTurnIsOpen || self.hideTurnPassesLeft > 0 { return false }
-                self.waitsToDetach = false
-                self.detach()
+                self.waitsToPark = false
+                self.park()
                 return true
             }
             if done { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
@@ -349,33 +355,37 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
         CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
     }
 
-    private func detach() {
-        guard let detachment, let container = superview as? KeptContentContainer,
-              let parent = container.superview, let window else { return }
+    /// Moves the container from its slot to a berth in the parking window
+    /// of the window it is in, in one step: it never passes through no
+    /// window.
+    private func park() {
+        guard let parking, let container = superview as? KeptContentContainer,
+              let slot = container.superview, let window, !(window is KeptPageParkingWindow) else { return }
         if let holder = (window.firstResponder as? NSTextView)?.delegate as? NSView ?? window.firstResponder as? NSView,
            holder === container || holder.isDescendant(of: container) {
             #if DEBUG
-            KeptContentHostCounts.detachRefusals += 1
+            KeptContentHostCounts.parkRefusals += 1
             #endif
             return
         }
-        detachment.hold(container, from: parent)
-        container.removeFromSuperview()
+        let berth = KeptPageParkingWindow.berth(serving: window, for: container, from: slot)
+        parking.hold(container, from: slot, in: berth)
+        berth.addSubview(container)
         #if DEBUG
-        KeptContentHostCounts.detaches += 1
+        KeptContentHostCounts.parks += 1
         #endif
     }
 
-    /// Back in the slot it left, at the slot's current size (a resize while
-    /// it was away moved the slot, not the container).
-    private func reattach() {
-        guard let detachment, let container = detachment.container else { return }
-        defer { detachment.release() }
-        guard let parent = detachment.parent else { return }
-        container.frame = parent.bounds
-        parent.addSubview(container)
+    /// Back in the slot it left, in one step, at the slot's current size (a
+    /// resize while it was away moved the slot, not the container).
+    private func bringBack() {
+        guard let parking, let container = parking.container else { return }
+        defer { parking.release() }
+        guard let slot = parking.slot else { return }
+        container.frame = slot.bounds
+        slot.addSubview(container)
         #if DEBUG
-        KeptContentHostCounts.reattaches += 1
+        KeptContentHostCounts.returns += 1
         #endif
     }
 
@@ -516,55 +526,203 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
     }
 }
 
-/// What holds a page host's container while it is out of the window
-/// (`KeptContentHostingView.detachment`): the representable's coordinator
-/// owns it, so the container lives as long as the view SwiftUI keeps and
-/// no longer (HB-10). The slot it left is held weakly.
+/// What holds a page host's container while it is parked
+/// (`KeptContentHostingView.parking`): the representable's coordinator owns
+/// it, so the container lives as long as the view SwiftUI keeps and no
+/// longer (HB-10). The slot it left is held weakly; the berth it waits in
+/// is let go with it.
 @MainActor
-final class KeptContentDetachment {
+final class KeptPageParking {
     private(set) var container: KeptContentContainer?
-    private(set) weak var parent: NSView?
-    var isDetached: Bool { container != nil }
+    private(set) weak var slot: NSView?
+    private var berth: KeptPageBerth?
+    var isParked: Bool { container != nil }
 
-    fileprivate func hold(_ container: KeptContentContainer, from parent: NSView) {
+    fileprivate func hold(_ container: KeptContentContainer, from slot: NSView, in berth: KeptPageBerth) {
         self.container = container
-        self.parent = parent
+        self.slot = slot
+        self.berth = berth
         #if DEBUG
-        Self.detached.add(container)
-        container.detachedFrom = parent
+        Self.parked.add(container)
+        container.parkedFrom = slot
         #endif
     }
 
+    /// Lets the container go and takes its berth out of the parking window
+    /// (the container has left it, for its slot or for good).
     func release() {
         #if DEBUG
-        if let container { Self.detached.remove(container); container.detachedFrom = nil }
+        if let container { Self.parked.remove(container); container.parkedFrom = nil }
         #endif
+        berth?.leave()
+        berth = nil
         container = nil
-        parent = nil
+        slot = nil
     }
 
     #if DEBUG
-    /// Every container out of its window, for the tests' view walks
-    /// (`NSView.atticSubviewsWithDetachedPages`).
-    fileprivate static let detached = NSHashTable<KeptContentContainer>.weakObjects()
+    /// Every parked container, for the tests' view walks
+    /// (`NSView.atticSubviewsWithParkedPages`).
+    fileprivate static let parked = NSHashTable<KeptContentContainer>.weakObjects()
     #endif
 }
 
 #if DEBUG
 extension NSView {
-    /// The subviews, and any page container that left this view's window
-    /// from here (`KeptContentDetachment`), so a test that walks the panel
-    /// still finds a hidden page where it sits.
-    var atticSubviewsWithDetachedPages: [NSView] {
-        subviews + KeptContentDetachment.detached.allObjects.filter { $0.detachedFrom === self }
+    /// The subviews, and any page container parked from this view
+    /// (`KeptPageParking`), so a test that walks the panel still finds a
+    /// hidden page where it belongs.
+    var atticSubviewsWithParkedPages: [NSView] {
+        subviews + KeptPageParking.parked.allObjects.filter { $0.parkedFrom === self }
     }
 }
 #endif
 
+/// Where hidden pages wait: one window for each window their pages come
+/// from (the panel, a pulled-out page's panel), made at the first park and
+/// never ordered in. It has no window-server window (`windowNumber` stays
+/// at or below 0), so it is in no capture, Mission Control, window cycling
+/// or Window menu, takes no event, and never becomes key or main.
+///
+/// It keeps the screen (so the scale), color space and appearance of the
+/// window it serves, and follows them while pages wait in it: a panel moved
+/// to a display of another scale, or a light or dark change, reaches a
+/// parked page while it waits, not in the first frame of its return.
+@MainActor
+final class KeptPageParkingWindow: NSWindow {
+    private(set) weak var served: NSWindow?
+    private var observers: [NSObjectProtocol] = []
+    private var appearanceObservation: NSKeyValueObservation?
+    private static var windows: [ObjectIdentifier: KeptPageParkingWindow] = [:]
+
+    private init(serving window: NSWindow) {
+        served = window
+        super.init(contentRect: window.frame, styleMask: [.borderless], backing: .buffered, defer: true)
+        isReleasedWhenClosed = false
+        isExcludedFromWindowsMenu = true
+        collectionBehavior = [.transient, .ignoresCycle]
+        animationBehavior = .none
+        contentView = KeptPageParkingView(frame: CGRect(origin: .zero, size: window.frame.size))
+        follow()
+        let center = NotificationCenter.default
+        for name in [NSWindow.didChangeScreenNotification, NSWindow.didChangeBackingPropertiesNotification] {
+            observers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.follow() }
+            })
+        }
+        observers.append(center.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.servedWindowCloses() }
+        })
+        appearanceObservation = window.observe(\.appearance) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.follow() }
+        }
+    }
+
+    /// The berth `container` waits in, in the parking window serving
+    /// `window`, its appearance kept as `slot`'s.
+    static func berth(serving window: NSWindow, for container: NSView, from slot: NSView) -> KeptPageBerth {
+        windows = windows.filter { $0.value.served != nil || $0.value.isOccupied }
+        let key = ObjectIdentifier(window)
+        let parking = windows[key] ?? KeptPageParkingWindow(serving: window)
+        windows[key] = parking
+        parking.follow()
+        let berth = KeptPageBerth(size: container.frame.size, appearanceOf: slot)
+        parking.contentView?.addSubview(berth)
+        return berth
+    }
+
+    /// Takes the served window's screen (its frame), color space and appearance.
+    func follow() {
+        guard let served else { return }
+        if frame != served.frame { setFrame(served.frame, display: false) }
+        if colorSpace != served.colorSpace, let space = served.colorSpace { colorSpace = space }
+        if appearance?.name != served.appearance?.name { appearance = served.appearance }
+    }
+
+    private var isOccupied: Bool { !(contentView?.subviews.isEmpty ?? true) }
+
+    private func servedWindowCloses() {
+        guard !isOccupied, let served else { return }
+        Self.windows[ObjectIdentifier(served)] = nil
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        appearanceObservation = nil
+    }
+
+    #if DEBUG
+    /// Every parking window alive, for the tests.
+    static var allForTesting: [KeptPageParkingWindow] { Array(windows.values) }
+    #endif
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+    // Never ordered in: no window-server window is ever made for it.
+    override func makeKeyAndOrderFront(_ sender: Any?) {}
+    override func orderFront(_ sender: Any?) {}
+    override func orderFrontRegardless() {}
+    override func orderBack(_ sender: Any?) {}
+    override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
+        guard place == .out else { return }
+        super.order(place, relativeTo: otherWin)
+    }
+}
+
+/// The parking window's content: it takes no clicks and no accessibility
+/// reads, and never resizes what waits in it.
+final class KeptPageParkingView: NSView {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        autoresizesSubviews = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override var acceptsFirstResponder: Bool { false }
+    override func isAccessibilityElement() -> Bool { false }
+    override func accessibilityChildren() -> [Any]? { [] }
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? { nil }
+}
+
+/// One parked container's place: its size fixed (a page waits at the size
+/// it left with), its appearance the effective appearance of the slot it
+/// left, followed while it waits (a light or dark change, the app's or the
+/// panel's, reaches it before it is shown).
+final class KeptPageBerth: NSView {
+    private var appearanceObservation: NSKeyValueObservation?
+
+    fileprivate init(size: CGSize, appearanceOf slot: NSView) {
+        super.init(frame: CGRect(origin: .zero, size: size))
+        autoresizesSubviews = false
+        appearance = slot.effectiveAppearance
+        appearanceObservation = slot.observe(\.effectiveAppearance) { [weak self] slot, _ in
+            MainActor.assumeIsolated {
+                guard let self, self.appearance?.name != slot.effectiveAppearance.name else { return }
+                self.appearance = slot.effectiveAppearance
+            }
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func leave() {
+        appearanceObservation = nil
+        removeFromSuperview()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override var acceptsFirstResponder: Bool { false }
+    override func isAccessibilityElement() -> Bool { false }
+    override func accessibilityChildren() -> [Any]? { [] }
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? { nil }
+}
+
 /// The container the slot sizes; the host fills it.
 final class KeptContentContainer: NSView {
     #if DEBUG
-    fileprivate(set) weak var detachedFrom: NSView?
+    fileprivate(set) weak var parkedFrom: NSView?
     #endif
     fileprivate(set) var host: KeptContentHostingView?
     override var isFlipped: Bool { true }
@@ -625,8 +783,8 @@ struct KeptContentHost<Content: View>: NSViewRepresentable {
         /// The host, as its content knows it (one box for the host's life,
         /// so the root it is in stays equal).
         let reference = KeptHostReference()
-        /// A page's container while it is out of the window.
-        let detachment = KeptContentDetachment()
+        /// A page's container while it is parked.
+        let parking = KeptPageParking()
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -643,7 +801,7 @@ struct KeptContentHost<Content: View>: NSViewRepresentable {
         host.claimsKeyboard = claimsKeyboard
         if let page {
             PanelPageKeyboard.tag(host, .page(page))
-            host.detachment = context.coordinator.detachment
+            host.parking = context.coordinator.parking
         }
         container.host = host
         container.addSubview(host)
@@ -683,9 +841,11 @@ struct KeptContentHost<Content: View>: NSViewRepresentable {
         host.isInteractive = interactive
     }
 
-    /// A page dismantled while out of the window is let go with its view.
+    /// A page dismantled while parked is let go with its view: out of its
+    /// berth, and the berth out of the parking window.
     static func dismantleNSView(_ container: KeptContentContainer, coordinator: Coordinator) {
-        coordinator.detachment.release()
+        if coordinator.parking.container === container { container.removeFromSuperview() }
+        coordinator.parking.release()
     }
 
     /// Whether a root moves the rows of the drawn root before it. A root
@@ -915,11 +1075,11 @@ enum KeptContentHostCounts {
     static var heldPastTheHide: [ObjectIdentifier: Int] = [:]
     /// Root sets that laid the host out in their own pass.
     static var laidOutInSet = 0
-    /// Page containers taken out of the window, put back, and kept in
+    /// Page containers parked, brought back, and kept in their slot
     /// because a view in them held the keyboard.
-    static var detaches = 0
-    static var reattaches = 0
-    static var detachRefusals = 0
+    static var parks = 0
+    static var returns = 0
+    static var parkRefusals = 0
     static var roots = Split()
     /// `updateNSView` calls, by drawn or not.
     static var updates = Split()
@@ -942,9 +1102,9 @@ enum KeptContentHostCounts {
         passesOfTheHide = [:]
         heldPastTheHide = [:]
         laidOutInSet = 0
-        detaches = 0
-        reattaches = 0
-        detachRefusals = 0
+        parks = 0
+        returns = 0
+        parkRefusals = 0
         roots = Split()
         updates = Split()
         environments = Split()
