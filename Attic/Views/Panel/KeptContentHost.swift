@@ -1194,3 +1194,17 @@ extension KeptContentHostingView {
         return "LXSIB moved=1 frame=\(frame) parent=\(type(of: parent)) siblings=\(parent.subviews.count)"
     }
 }
+
+// MARK: - page-detach round 3 final stretch (scratch, never merged): where each page host is
+
+extension KeptContentHostingView {
+    /// Page hosts (not tab hosts) by place: in an AtticPanel, in another window (parked), in no window.
+    @MainActor static func ladderPageHostCensus() -> String {
+        var inPanel = 0, elsewhere = 0, noWindow = 0
+        for host in all.allObjects {
+            guard case .page? = PanelPageKeyboard.membership(of: host) else { continue }
+            if host.window is AtticPanel { inPanel += 1 } else if host.window != nil { elsewhere += 1 } else { noWindow += 1 }
+        }
+        return "phpanel=\(inPanel) phparked=\(elsewhere) phnowin=\(noWindow)"
+    }
+}

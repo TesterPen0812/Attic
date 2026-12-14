@@ -206,7 +206,7 @@ enum LadderProbe {
             }
             if let l = root.layer { walkLayer(l) }
             let line = "LTREE \(label) win=\(type(of: w)) views=\(views) layers=\(layers) blurviews=\(blurViews) backdrops=\(backdrops)"
-                + " glassviews=\(glassViews) glasslayers=\(glassLayers) " + LadderCount.Key.allCases.filter { "\($0)".hasPrefix("m") }
+                + " glassviews=\(glassViews) glasslayers=\(glassLayers) " + KeptContentHostingView.ladderPageHostCensus() + " " + LadderCount.Key.allCases.filter { "\($0)".hasPrefix("m") }
                 .map { "\($0)=\(LadderCount.c[$0.rawValue])" }.joined(separator: " ")
             FileHandle.standardError.write(Data((line + "\n").utf8))
         }
