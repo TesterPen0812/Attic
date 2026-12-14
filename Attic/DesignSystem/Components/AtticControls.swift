@@ -154,7 +154,8 @@ struct AtticRaisedButton: View {
             AtticRaisedButtonLabel(systemName: systemName, title: title, isSelected: isSelected || emphasisedGlyph,
                                    isOn: isSelected,
                                    onSystemName: selectedSystemName,
-                                   onHoverSystemName: selectedHoverSystemName)
+                                   onHoverSystemName: selectedHoverSystemName,
+                                   isTurned: glyphRotation != 0)
                 .rotationEffect(.degrees(glyphRotation))
                 // The pin's lean turns with its cross-fade (13 Nov); Reduced
                 // keeps the fade and drops the turn.
@@ -247,6 +248,9 @@ private struct AtticRaisedButtonLabel: View {
     /// A toggle's "on" glyph, and the one under the pointer while on.
     var onSystemName: String?
     var onHoverSystemName: String?
+    /// Whether the button turns its glyph (the unpinned pin's lean), so
+    /// the glyph's probe frame is the turned frame's bounding box.
+    var isTurned = false
     @Environment(\.atticControlState) private var state
     @Environment(\.atticDesign) private var design
 
@@ -265,8 +269,20 @@ private struct AtticRaisedButtonLabel: View {
                 // the page switch's selected icon is (visual A).
                 let size = title == nil ? AtticControlSize.raisedGlyph : AtticRaisedButtonMetrics.labelIconSize
                 let weight: Font.Weight = isSelected ? .regular : AtticIconWeight.outline
+                // A lone glyph sits on the button's face, but its frame's
+                // corners reach the rim (the edge light, Increase
+                // Contrast's border), so the check reads the face beside
+                // the glyph instead (17 Nov: #A7A7A7 read where the face is
+                // #ECECEC). A turned glyph reports its turned frame's
+                // bounding box, wider than the glyph: its side midpoints
+                // already lie beside the glyph, on the face (just outside
+                // them is past the face). Label buttons keep the corner
+                // samples.
+                let background: [CGPoint]? = title != nil ? nil
+                    : isTurned ? [CGPoint(x: 0, y: 0.5), CGPoint(x: 1, y: 0.5)]
+                    : [CGPoint(x: -0.2, y: 0.5), CGPoint(x: 1.2, y: 0.5)]
                 if onSystemName == nil {
-                    AtticIcon(systemName: systemName, size: size, weight: weight, ink: glyph)
+                    AtticIcon(systemName: systemName, size: size, weight: weight, ink: glyph, probeBackground: background)
                 } else {
                     // Every glyph the toggle can show, laid on one centre and
                     // cross-faded (F/E), so a change never moves the button.
@@ -276,8 +292,11 @@ private struct AtticRaisedButtonLabel: View {
                     let names = AtticRaisedButtonMetrics.toggleSymbols(systemName, on: onSystemName, onHover: onHoverSystemName)
                     ZStack {
                         ForEach(names, id: \.self) { name in
-                            AtticIcon(systemName: name, size: size, weight: weight, ink: glyph)
+                            AtticIcon(systemName: name, size: size, weight: weight, ink: glyph, probeBackground: background)
                                 .opacity(name == shown ? 1 : 0)
+                                // Only the glyph on show is checked: a faded
+                                // one draws nothing of its own.
+                                .transformEnvironment(\.atticProbesDisabled) { if name != shown { $0 = true } }
                         }
                     }
                     .animation(design.reduceMotion ? AtticMotionScale.reducedChange : AtticMotionScale.easeOut(AtticMotionScale.fast), value: shown)
@@ -1438,7 +1457,7 @@ struct AtticSmallButton: View {
         .accessibilityLabel(accessibilityLabel)
         .atticControlProbe("Small control", id: probeID, expectedSize: nil, radius: radius,
                            expectedRadius: floating ? AtticRadius.control(height: AtticTopGlassMetrics.height)
-                               : (barSize.map { AtticRadius.control(height: $0.height) } ?? 12))
+                               : AtticRadius.control(height: barSize?.height ?? AtticControlSize.smallHeight))
     }
 }
 
@@ -1687,7 +1706,8 @@ struct AtticSelectionBar: View {
         .accessibilityLabel(String(localized: "\(count) selected"))
         .accessibilityValue(summary ?? "")
         .atticControlProbe("Selection bar", id: probeID, expectedSize: nil, radius: radius,
-                           expectedRadius: inBar ? AtticShape.controlRadius(height: m.barHeight) : 15)
+                           expectedRadius: inBar ? AtticShape.controlRadius(height: m.barHeight)
+                               : AtticRadius.control(height: AtticControlSize.smallHeight + AtticControlSize.capsuleInset * 2))
     }
 
     /// The count's words in the bar: the tags' type, in the heading ink.
@@ -2514,7 +2534,8 @@ private struct AtticTitleMenuFace: View {
         .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill((hover ? design.tokens.chipHover : .clear).color))
         .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .onHover { hovered = $0 }
-        .atticControlProbe("Title menu", id: probeID, expectedSize: CGSize(width: 0, height: m.height), radius: radius, expectedRadius: 12)
+        .atticControlProbe("Title menu", id: probeID, expectedSize: CGSize(width: 0, height: m.height), radius: radius,
+                           expectedRadius: AtticRadius.control(height: AtticTitleMenuMetrics.height))
     }
 }
 
@@ -2566,7 +2587,8 @@ struct AtticPopoverRow: View {
         .onHover { hovered = $0 }
         .accessibilityAddTraits(isHighlighted ? .isSelected : [])
         .accessibilityValue(checked == true ? String(localized: "Selected") : "")
-        .atticControlProbe("Pop-over row", id: probeID, expectedSize: nil, radius: radius, expectedRadius: 12)
+        .atticControlProbe("Pop-over row", id: probeID, expectedSize: nil, radius: radius,
+                           expectedRadius: AtticRadius.control(height: AtticControlSize.smallHeight))
     }
 }
 

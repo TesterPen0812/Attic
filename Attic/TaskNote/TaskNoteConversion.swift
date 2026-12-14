@@ -369,8 +369,22 @@ extension TaskNoteConversion {
         return cache
     }()
     private(set) static var writingDecodeCount = 0
+    #if DEBUG
+    /// Test seam (content-scale guards): how many times the writing check read a `ModelContext`.
+    private(set) static var writingContextReadCount = 0
+    #endif
+
+    /// The same check through a fresh context of the task store's container, for a command that
+    /// runs outside any view body (a menu being built, a handler). A row's body never calls it.
+    @MainActor
+    static func hasWriting(_ taskID: UUID, tasks: TaskStore) -> Bool {
+        hasWriting(taskID, in: ModelContext(tasks.container))
+    }
 
     static func hasWriting(_ taskID: UUID, in context: ModelContext) -> Bool {
+        #if DEBUG
+        writingContextReadCount += 1
+        #endif
         guard let roots = try? context.fetch(FetchDescriptor<TaskItem>(predicate: #Predicate { $0.id == taskID })),
               !roots.isEmpty, roots.allSatisfy({ $0.parentID == nil && $0.deletedAt == nil }),
               let writing = try? WorkspaceItemLifecycle.writing(taskIDs: [taskID], in: context) else { return false }

@@ -1576,6 +1576,42 @@ final class NoteEditorEngine: NSObject, NSTextViewDelegate, NSTextStorageDelegat
         return range
     }
 
+    /// The kinds of object the text holds anywhere. The pointer's cursor
+    /// asks on every scroll frame (AppKit's cursor update), and a note with
+    /// no checkbox or image or file then needs no insertion-index lookup,
+    /// which hit-tests the whole window (scroll trace 27 Nov). Kept until
+    /// the next edit of any kind.
+    struct ObjectKinds: OptionSet {
+        let rawValue: Int
+        static let checklist = ObjectKinds(rawValue: 1 << 0)
+        /// An image or a file.
+        static let payload = ObjectKinds(rawValue: 1 << 1)
+    }
+
+    private var objectKindsCache: ObjectKinds?
+    #if DEBUG
+    /// Scans of the text for its object kinds, for count tests.
+    private(set) var objectKindScans = 0
+    #endif
+
+    var objectKinds: ObjectKinds {
+        if let objectKindsCache { return objectKindsCache }
+        #if DEBUG
+        objectKindScans += 1
+        #endif
+        var kinds: ObjectKinds = []
+        textStorage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: textStorage.length)) { value, _, stop in
+            if value is NoteChecklistAttachment {
+                kinds.insert(.checklist)
+            } else if value is NoteImageAttachment || value is NoteFileAttachment {
+                kinds.insert(.payload)
+            }
+            if kinds == [.checklist, .payload] { stop.pointee = true }
+        }
+        objectKindsCache = kinds
+        return kinds
+    }
+
     func checklistBox(inParagraphAt location: Int) -> NoteChecklistAttachment? {
         let line = lineRange(at: location)
         guard line.length > 0 else { return nil }
@@ -2309,6 +2345,12 @@ final class NoteEditorEngine: NSObject, NSTextViewDelegate, NSTextStorageDelegat
                let own = attributes[.paragraphStyle] as? NSParagraphStyle {
                 attributes[.paragraphStyle] = Self.lineAfterBreakStyle(own)
             }
+            // AUDIT-N-22: a click lands here outside any edit. A key's move
+            // reports inside the key's user-edit scope and is settled when
+            // that scope ends (`caretMovedWithoutEdit`).
+            if selection.length == 0, userEditDepth == 0, engineEditDepth == 0, !history.isChangeInFlight {
+                _ = endInlineRunsAtCaret(&attributes, selection: selection, line: line)
+            }
             textView.typingAttributes = attributes
         }
         // O17-07: while the caret is on the note's empty last line, TextKit
@@ -2341,6 +2383,51 @@ final class NoteEditorEngine: NSObject, NSTextViewDelegate, NSTextStorageDelegat
         onSelectionChange?(selection)
         updateTextChecking()
         onCaretChange?()
+    }
+
+    /// AUDIT-N-22: a caret moved to a link's, a highlight's or inline
+    /// code's end types plain text there, as those marks end where they
+    /// end. Inside the run they carry on. Returns whether a mark dropped.
+    private func endInlineRunsAtCaret(_ attributes: inout [NSAttributedString.Key: Any], selection: NSRange,
+                                      line: NSRange) -> Bool {
+        let after = selection.location < NSMaxRange(line) && selection.location < textStorage.length
+            ? textStorage.attributes(at: selection.location, effectiveRange: nil) : [:]
+        var dropped = false
+        for kind in [NoteMark.Kind.link, .highlight, .code] {
+            guard let value = attributes[.noteMark(kind)] else { continue }
+            if let next = after[.noteMark(kind)], (next as AnyObject).isEqual(value) { continue }
+            attributes[.noteMark(kind)] = nil
+            dropped = true
+        }
+        guard dropped else { return false }
+        // The line's own look, with the marks that carry on.
+        let base = self.attributes(forParagraphAt: selection.location)
+        for key in [NSAttributedString.Key.font, .backgroundColor, .underlineStyle, .underlineColor,
+                    .strikethroughStyle, .link, .foregroundColor, .kern] { attributes[key] = base[key] }
+        let marks = Dictionary(uniqueKeysWithValues: NoteMark.Kind.allCases.compactMap { kind in
+            attributes[.noteMark(kind)].map { (kind, $0) }
+        })
+        let font = base[.font] as? NSFont ?? style.bodyFont
+        attributes.merge(style.markedAttributes(marks: marks, baseFont: font)) { _, new in new }
+        return true
+    }
+
+    /// AUDIT-N-22 (PR 94 B1): a person's key moved the caret and edited
+    /// nothing (→, ⌥→, ⌘→ and the like). AppKit reported that move inside
+    /// the key's user-edit scope, where a selection change may be typing's
+    /// own; now that the scope has ended with no edit, the move is a move,
+    /// as a click is, and ends a link, highlight or code run at the caret.
+    func caretMovedWithoutEdit() {
+        guard let textView, userEditDepth == 0, engineEditDepth == 0, !history.isChangeInFlight,
+              !history.isReplaying, !textView.hasMarkedText() else { return }
+        let selection = textView.selectedRange()
+        guard selection.length == 0, rangeIsInStorage(selection) else { return }
+        let line = lineRange(at: selection.location)
+        guard line.length > 0, line.location > 0, selection.location > line.location else { return }
+        var attributes = textView.typingAttributes
+        guard endInlineRunsAtCaret(&attributes, selection: selection, line: line) else { return }
+        textView.typingAttributes = attributes
+        updateTextChecking()
     }
 
     /// AppKit's substitutions are input settings, separate from spell
@@ -2483,6 +2570,7 @@ final class NoteEditorEngine: NSObject, NSTextViewDelegate, NSTextStorageDelegat
     /// processEditing allows here).
     func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
                      range editedRange: NSRange, changeInLength delta: Int) {
+        objectKindsCache = nil
         storageProcessingDepth += 1
         defer { storageProcessingDepth -= 1 }
         blockRunIntervals.removeAll(keepingCapacity: true)
@@ -2778,7 +2866,8 @@ final class NoteEditorEngine: NSObject, NSTextViewDelegate, NSTextStorageDelegat
             case Self.fragmentType:
                 if let data = try? NoteContentCodec.encode(fragment, context: .fragment) { wrote = pasteboard.setData(data, forType: type) || wrote }
             case .string:
-                wrote = pasteboard.setString(NoteTextExport.plainText(fragment), forType: .string) || wrote
+                // AUDIT-N-02: as the note reads (numbers count), not its search text.
+                wrote = pasteboard.setString(NoteTextExport.clipboardText(fragment), forType: .string) || wrote
             case AtticPasteboardTypes.markdown:
                 // A fragment's first paragraph is body text, not a title.
                 let body = NoteDocument(blocks: [.text("")] + fragment.blocks)
@@ -4425,7 +4514,7 @@ extension NoteEditorEngine {
             if slashSession != nil { slashSession = nil; return }
             if convertParagraphHabit(line: line) { return }
             linkURLBeforeCaret()
-        } else if text == "*" || text == "_" || text == "`" || text == "~" {
+        } else if text == "*" || text == "_" || text == "`" || text == "~" || text == "=" {
             if convertInlineHabit(line: line, caret: caret) { return }
         }
         updateSlashSession(caret: caret, typed: text)
@@ -4495,7 +4584,8 @@ extension NoteEditorEngine {
     private func convertInlineHabit(line: NSRange, caret: Int) -> Bool {
         guard conversionEligible(line: line) else { return false }
         let before = (textStorage.string as NSString).substring(with: NSRange(location: line.location, length: caret - line.location))
-        let patterns: [(String, NoteMark.Kind)] = [("**", .bold), ("~~", .strikethrough), ("*", .italic), ("_", .italic), ("`", .code)]
+        // AUDIT-N-16: `==` as pasted and imported Markdown reads it.
+        let patterns: [(String, NoteMark.Kind)] = [("**", .bold), ("~~", .strikethrough), ("==", .highlight), ("*", .italic), ("_", .italic), ("`", .code)]
         for (delimiter, kind) in patterns {
             guard before.hasSuffix(delimiter) else { continue }
             if delimiter.count == 1, let last = before.dropLast().last, String(last) == delimiter { continue }
@@ -4507,6 +4597,11 @@ extension NoteEditorEngine {
             }
             let content = String(before[open.upperBound..<end])
             guard !content.isEmpty, !content.contains("\n") else { continue }
+            // Prose such as "a == b ==" stays as typed: the marks hug words.
+            if kind == .highlight {
+                guard !content.contains("="), content.first?.isWhitespace == false, content.last?.isWhitespace == false,
+                      before[..<open.lowerBound].last != "=" else { continue }
+            }
             let start = line.location + (String(before[..<open.lowerBound]) as NSString).length
             let range = NSRange(location: start, length: (delimiter as NSString).length * 2 + (content as NSString).length)
             let interior = NSRange(location: start + (delimiter as NSString).length, length: (content as NSString).length)

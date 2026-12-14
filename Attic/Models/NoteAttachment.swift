@@ -122,6 +122,16 @@ enum AttachmentLimits {
     static let maxAttachmentsPerNote = 20
     static let maxFilenameUTF8Bytes = 512
 
+    /// A size as people read it (AUDIT-N-15): "18 MB", "15.1 MB", "640 KB".
+    /// Counted in 1,024s like the limits, rounded up so a file just over a
+    /// limit never reads as the limit, and the same in every locale.
+    static func sizeText(_ bytes: Int64) -> String {
+        let bytes = Double(max(bytes, 0))
+        guard bytes >= 1_048_576 else { return "\(max(1, Int((bytes / 1_024).rounded(.up)))) KB" }
+        let tenths = Int((bytes * 10 / 1_048_576).rounded(.up))
+        return tenths % 10 == 0 ? "\(tenths / 10) MB" : "\(tenths / 10).\(tenths % 10) MB"
+    }
+
     static func cappedByteCount<S: Sequence>(_ byteCounts: S) -> Int64 where S.Element == Int64 {
         byteCounts.reduce(Int64.zero) { total, byteCount in
             let validByteCount = max(byteCount, 0)
@@ -147,3 +157,25 @@ enum AttachmentLimits {
         return base <= Int64.max - Int64(count - 1)
     }
 }
+
+#if DEBUG
+extension NoteAttachment {
+    /// Test seam (content-scale guards): every persisted key path, taken from the schema so a new
+    /// property is never missed, each with its own value type. Never used to read a value.
+    @MainActor static let observedKeyPathsForTesting: [any NoteAttachmentObservedPath] = schemaMetadata.compactMap { meta in
+        Mirror(reflecting: meta).children.compactMap { $0.value as? any NoteAttachmentObservedPath }.first
+    }
+    /// Test seam: tells every observer of this instance, on every persisted key path, that it
+    /// changed, while changing nothing. A body or tracking scope that read this object runs again.
+    @MainActor func pokeObserversForTesting() {
+        for path in Self.observedKeyPathsForTesting { path.pokeObservers(of: self) }
+    }
+}
+/// Test seam: a key path of `NoteAttachment` that can tell the observers of its own property.
+protocol NoteAttachmentObservedPath {
+    @MainActor func pokeObservers(of model: NoteAttachment)
+}
+extension KeyPath: NoteAttachmentObservedPath where Root == NoteAttachment {
+    @MainActor func pokeObservers(of model: NoteAttachment) { model.withMutation(keyPath: self) {} }
+}
+#endif

@@ -171,7 +171,7 @@ final class TaskNotePageModel: ObservableObject {
             if let changed = self.store.revisionChangedTaskIDs {
                 let hasAffectedChild = self.rows.contains { changed.contains($0.id) }
                 let acquiredChild = changed.contains { id in
-                    self.store.task(withID: id)?.parentID == self.taskID
+                    self.store.record(withID: id)?.parentID == self.taskID
                 }
                 guard changed.contains(self.taskID) || hasAffectedChild || acquiredChild else { return }
             }
@@ -256,10 +256,10 @@ final class TaskNotePageModel: ObservableObject {
         #endif
         guard !history.hasPendingPublication || !hasFieldDrafts else { return }
         // A task moved to the Done log still has its page (`p3-22` row 3).
-        let task = store.listedTask(withID: taskID)
+        let task = store.listedRecord(withID: taskID)
         // Next-day cleanup moved the family to the Done log (§ 2.6): its
         // subtasks are read from there.
-        let canonical = task?.doneLoggedAt != nil ? store.doneLogSubtasks(of: taskID) : store.subtasks(of: taskID)
+        let canonical = task?.doneLoggedAt != nil ? store.doneLogSubtaskRecords(of: taskID) : store.subtaskRecords(of: taskID)
         let done = canonical.filter { $0.status == .done }.count
         var next = Head(title: task?.title ?? head.title,
                         state: task.map { TaskRowPresentation.state($0.status) } ?? head.state,
@@ -272,7 +272,7 @@ final class TaskNotePageModel: ObservableObject {
         }
         // A page opened on a task that is already deleted (from All notes,
         // § 2.7.2 row 1): the head and the block read as they were.
-        if task == nil, !head.exists, rows.isEmpty, let deleted = store.deletedFamily(rootID: taskID) {
+        if task == nil, !head.exists, rows.isEmpty, let deleted = store.deletedFamilyRecords(rootID: taskID) {
             var was = Head(title: deleted.root.title, state: TaskRowPresentation.state(deleted.root.status),
                            priority: TaskRowPresentation.priority(deleted.root.priority), due: nil,
                            tags: deleted.root.tags,
@@ -507,7 +507,7 @@ final class TaskNotePageModel: ObservableObject {
 
     @discardableResult
     func toggle(_ id: UUID) -> Bool {
-        guard let task = store.listedTask(withID: id) else { return report(.taskGone) }
+        guard let task = store.listedRecord(withID: id) else { return report(.taskGone) }
         // § 2.6: unticking under a Done task asks Reopen Task and Continue.
         if needsReopen(toggling: id) {
             pendingReopen = .toggle(id)
@@ -551,7 +551,7 @@ final class TaskNotePageModel: ObservableObject {
 
     func beginRename(_ id: UUID, undoManager: UndoManager? = nil) {
         guard admitFieldInput() else { return }
-        guard rows.contains(where: { $0.id == id }), let task = store.listedTask(withID: id) else { return }
+        guard rows.contains(where: { $0.id == id }), let task = store.listedRecord(withID: id) else { return }
         if renamingID != nil, renamingID != id { cancelRename() }
         guard renamingID != id else { return }
         renameBase = task.title
@@ -588,7 +588,7 @@ final class TaskNotePageModel: ObservableObject {
     func commitRename() -> Bool {
         guard let id = renamingID else { return true }
         let title = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let task = store.listedTask(withID: id), !title.isEmpty, title != task.title, title != renameBase else {
+        guard let task = store.listedRecord(withID: id), !title.isEmpty, title != task.title, title != renameBase else {
             cancelRename()
             return true
         }
@@ -625,8 +625,8 @@ final class TaskNotePageModel: ObservableObject {
     /// ⌘↑ ⌘↓: one place within the row's state group, as one step.
     @discardableResult
     func move(_ id: UUID, by offset: Int) -> Bool {
-        guard let task = store.listedTask(withID: id), task.parentID == taskID else { return report(.taskGone) }
-        let group = store.subtasks(of: taskID).filter { ($0.status == .done) == (task.status == .done) }
+        guard let task = store.listedRecord(withID: id), task.parentID == taskID else { return report(.taskGone) }
+        let group = store.subtaskRecords(of: taskID).filter { ($0.status == .done) == (task.status == .done) }
         // A tick holds the visible row still, even though its new state
         // group is already sorted differently in the store. Move relative
         // to the visible neighbour, not the canonical row's old index.
@@ -660,7 +660,7 @@ final class TaskNotePageModel: ObservableObject {
     /// writing and files, in one step in the retained workspace history.
     @discardableResult
     func deleteTask() -> Bool {
-        guard store.listedTask(withID: taskID) != nil else { return report(.taskGone) }
+        guard store.listedRecord(withID: taskID) != nil else { return report(.taskGone) }
         guard resolveFieldDrafts() else { return false }
         return settle(AtticSounds.play(.trashed, after: library.deleteListedTasks([taskID], in: historyID))) { [weak self] in self?.deleteTask() }
     }
@@ -668,7 +668,7 @@ final class TaskNotePageModel: ObservableObject {
     /// "Task deleted · Restore": the live head comes back.
     @discardableResult
     func restoreTask() -> Bool {
-        guard store.listedTask(withID: taskID) == nil else { return true }
+        guard store.listedRecord(withID: taskID) == nil else { return true }
         guard library.restore(AtticItemRef(.task, taskID), in: historyID) else {
             return report(CommandFailure(String(localized: "Couldn't restore the task")), retry: { [weak self] in self?.restoreTask() })
         }
@@ -682,11 +682,11 @@ final class TaskNotePageModel: ObservableObject {
     @discardableResult
     func toggleTask() -> Bool {
         // A Done-log task keeps its page (`p3-22`): it can come back too.
-        guard let task = store.listedTask(withID: taskID) else { return report(.taskGone) }
+        guard let task = store.listedRecord(withID: taskID) else { return report(.taskGone) }
         guard task.status != .done else { return reopenTask() }
         // § 2.6: completing completes the open subtasks in the same
         // operation (today's family operation, as the Tasks circle).
-        let open = store.subtasks(of: taskID).filter { $0.status != .done }.count
+        let open = store.subtaskRecords(of: taskID).filter { $0.status != .done }.count
         guard settle(AtticSounds.play(.done, after: library.completeTask(taskID, in: historyID)), retry: { [weak self] in self?.toggleTask() }) else { return false }
         onCompleted?(open, library.undo.undoStepID(in: historyID))
         return true
@@ -696,7 +696,7 @@ final class TaskNotePageModel: ObservableObject {
 
     func beginEditingTitle(undoManager: UndoManager? = nil) {
         guard admitFieldInput() else { return }
-        guard let task = store.listedTask(withID: taskID), !isEditingTitle else { return }
+        guard let task = store.listedRecord(withID: taskID), !isEditingTitle else { return }
         titleBase = (task.title, task.priority, task.dueDay, task.dueTimeMinutes)
         titleHistory.reset()
         titleField = WorkspaceFieldUndo(manager: undoManager ?? UndoManager())
@@ -754,7 +754,7 @@ final class TaskNotePageModel: ObservableObject {
     @discardableResult
     func commitTitle() -> Bool {
         guard isEditingTitle else { return true }
-        guard let task = store.listedTask(withID: taskID) else { return report(.taskGone) }
+        guard let task = store.listedRecord(withID: taskID) else { return report(.taskGone) }
         let parts = titleEdit.parts(parser: parser, existingDay: task.dueDay)
         let title = TaskDraftBuilder.collapsed(parts.title)
         let tags = AtticTag.normalizedSet(task.tags + parts.tags)
@@ -907,7 +907,7 @@ final class TaskNotePageModel: ObservableObject {
     /// one step in the page's history; what was asked then goes ahead.
     @discardableResult
     func reopenTask() -> Bool {
-        guard let task = store.listedTask(withID: taskID) else { return report(.taskGone) }
+        guard let task = store.listedRecord(withID: taskID) else { return report(.taskGone) }
         guard task.status == .done else { return true }
         // Back to what it was before it was finished, from the Done log too
         // (today's Reopen, as the Tasks circle).
@@ -923,7 +923,7 @@ final class TaskNotePageModel: ObservableObject {
 
     func needsReopen(toggling id: UUID) -> Bool {
         guard head.exists, head.state == .done else { return false }
-        return rows.first { $0.id == id }?.isDone ?? (store.listedTask(withID: id)?.status == .done)
+        return rows.first { $0.id == id }?.isDone ?? (store.listedRecord(withID: id)?.status == .done)
     }
 
     /// The person chose Reopen Task and Continue: the task reopens, then
@@ -942,7 +942,7 @@ final class TaskNotePageModel: ObservableObject {
     /// with its parent. This is a requested result, not another relative tap.
     @discardableResult
     private func finishDeferredUncheck(_ id: UUID) -> Bool {
-        guard let child = store.listedTask(withID: id) else { return report(.taskGone) }
+        guard let child = store.listedRecord(withID: id) else { return report(.taskGone) }
         guard child.status == .done else { return true }
         let outcome = AtticSounds.play(.undone, after: library.updateTask(id, status: .todo, in: historyID))
         return settle(outcome) { [weak self] in _ = self?.finishDeferredUncheck(id) }
@@ -994,86 +994,5 @@ final class TaskNotePageModel: ObservableObject {
         }
         if !recorded, outcome.isApplied { field.cancel() }
         return outcome
-    }
-}
-
-/// Read-only page metadata. Version bytes remain the exact writing document;
-/// this optional snapshot is for historical presentation, never restoration.
-struct TaskNotePageSnapshot: Codable, Equatable, Sendable {
-    struct Child: Codable, Equatable, Sendable {
-        let id: UUID
-        let title: String
-        let isDone: Bool
-    }
-    var format = 1
-    let title: String
-    let status: String
-    let priority: String
-    let dueDay: DueDay?
-    let completedAt: Date?
-    let tags: [String]
-    let children: [Child]
-
-    @MainActor
-    static func capture(note: NoteItem, in context: ModelContext) throws -> Self? {
-        guard let owner = note.taskID else { return nil }
-        return try capture(taskID: owner, in: context)
-    }
-
-    @MainActor
-    static func capture(taskID owner: UUID, in context: ModelContext) throws -> Self? {
-        guard context.container.schema.entities.contains(where: { $0.name == "TaskItem" }) else { return nil }
-        let rows = try context.fetch(FetchDescriptor<TaskItem>(predicate: #Predicate { $0.id == owner || $0.parentID == owner }))
-        let canonical = TaskStore.canonicalReplicas(from: rows)
-        guard let task = canonical.first(where: { $0.id == owner }) else { return nil }
-        let children = canonical.filter { $0.parentID == owner && $0.deletedAt == nil }.sorted {
-            if ($0.status == .done) != ($1.status == .done) { return $0.status != .done }
-            if $0.manualOrder != $1.manualOrder { return ($0.manualOrder ?? 0) > ($1.manualOrder ?? 0) }
-            if $0.createdAt != $1.createdAt { return $0.createdAt < $1.createdAt }
-            return $0.id.uuidString < $1.id.uuidString
-        }
-        return Self(title: task.title, status: task.statusRaw, priority: task.priorityRaw,
-            dueDay: task.dueDay, completedAt: task.completedAt, tags: task.tags,
-            children: children.map { Child(id: $0.id, title: $0.title, isDone: $0.status == .done) })
-    }
-
-    @MainActor
-    static func data(note: NoteItem, in context: ModelContext) throws -> Data? {
-        try capture(note: note, in: context).map { try WorkspaceModelFields.encode($0) }
-    }
-
-    static func decode(_ data: Data?) -> Self? {
-        guard let data, let value = try? JSONDecoder().decode(Self.self, from: data), value.format == 1 else { return nil }
-        return value
-    }
-
-    /// One title, task details and subtasks, then the unmodified writing.
-    func document(writing: NoteDocument) -> NoteDocument {
-        var page = writing
-        page.requires.removeAll { $0 == "taskNote" }
-        page.blocks = [.text(title)] + detailBlocks + children.map {
-            .checklist($0.title, id: $0.id, checked: $0.isDone)
-        } + writing.blocks.dropFirst()
-        return page
-    }
-
-    /// The history engine retains its body-only projection. A visible title
-    /// belongs to this immutable historical head, not today's task model.
-    func historyDocument(writing: NoteDocument) -> NoteDocument {
-        var page = document(writing: writing)
-        page.blocks.insert(.text(""), at: 0)
-        page.blocks[1].style = "heading"
-        page.blocks[1].level = 1
-        page.requires.append("taskNote")
-        return page
-    }
-
-    private var detailBlocks: [NoteBlock] {
-        var lines = [TaskStatus(rawValue: status)?.title ?? status]
-        if let value = TaskPriority(rawValue: priority), value != .none { lines.append("\(value.title) priority") }
-        if let dueDay { lines.append("Due \(dueDay.rawValue)") }
-        if let completedAt { lines.append("Completed \(completedAt.formatted(.dateTime.day().month(.abbreviated).year()))") }
-        if !tags.isEmpty { lines.append(tags.map { "#" + $0 }.joined(separator: " ")) }
-        return lines.map { .text($0) }
     }
 }

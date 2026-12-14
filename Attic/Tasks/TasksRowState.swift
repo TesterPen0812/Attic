@@ -108,6 +108,8 @@ final class TasksRowState {
     @ObservationIgnored private(set) var value: TasksRowStateValue
     /// Its cell's page is kept built but not drawn: the fields wait.
     @ObservationIgnored private(set) var isFrozen = false
+    /// Whether its cell has drawn its latest value (`TasksCellKey`).
+    @ObservationIgnored let drawMark = TasksRowDrawMark()
 
     init(id: UUID, tab: TasksTab, value: TasksRowStateValue) {
         self.id = id
@@ -142,6 +144,7 @@ final class TasksRowState {
         TasksRowStateCounts.noteWrite()
         #endif
         value = new
+        drawMark.applied &+= 1
         if !isFrozen { writeFields(new) }
     }
 
@@ -171,6 +174,27 @@ final class TasksRowState {
         if isDoneDetailOpen != new.isDoneDetailOpen { isDoneDetailOpen = new.isDoneDetailOpen }
         if subtaskEditing != new.subtaskEditing { subtaskEditing = new.subtaskEditing }
     }
+}
+
+/// Whether a row's cell has drawn its state's latest value (Option A). The
+/// cell's key holds no field of its row: a list pass that builds the cell
+/// again with an equal key after the state changed, before the cell's own
+/// observation ran it, skips the cell, and SwiftUI then drops that pending
+/// run (run on the date jump, `testADateJumpRedrawsARowWhoseDueTextStaysTheSame`:
+/// `ForEachChild.updateValue` rebuilt the cell after the state's write and
+/// the cell kept the old date). So the key is equal only while the cell has
+/// drawn the latest value, and a pass never skips a cell that has not.
+/// Plain counters, written on the main thread only (the state's writes and
+/// the cell's body) and read by the key's `==`, which SwiftUI calls there.
+final class TasksRowDrawMark: @unchecked Sendable {
+    /// Values the state took (`TasksRowState.apply`).
+    var applied = 0
+    /// The value its cell last read.
+    var drawn = 0
+
+    var isCurrent: Bool { drawn == applied }
+
+    func markDrawn() { drawn = applied }
 }
 
 #if DEBUG

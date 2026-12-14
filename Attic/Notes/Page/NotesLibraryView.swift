@@ -12,6 +12,8 @@ struct NotesLibraryView: View {
     #if DEBUG
     /// Test seam (HiddenPagesCountersTests): how many times the body has run.
     static var bodyEvaluations = 0
+    /// Test seam (content-scale guards): the prepared rows' and cards' body runs.
+    static var rowBodyEvaluations = 0
     #endif
     #if DEBUG
     static var lifetimeProbe: ((NotesLibraryKeys) -> Void)?
@@ -379,7 +381,7 @@ struct NotesLibraryView: View {
     }
 
     private func hoverMenu(for id: UUID) -> [AtticMenuCommand] {
-        Self.hoverMenu(rowCommands(id), pinned: store.note(withID: id)?.isPinned ?? false)
+        Self.hoverMenu(rowCommands(id), pinned: store.record(withID: id)?.isPinned ?? false)
     }
 
     /// The row's actions menu under its ⋯ (or under the pointer when the
@@ -452,7 +454,7 @@ struct NotesLibraryView: View {
                     .modifier(AtticDeleteGapMotion(
                         ids: model.orderedIDs(groups),
                         travel: AtticMotionPreset.settle.animation(reduceMotion: design.reduceMotion),
-                        isDeleted: { store.note(withID: $0) == nil }))
+                        isDeleted: { store.record(withID: $0) == nil }))
                 } else {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         preamble(groups)
@@ -497,7 +499,7 @@ struct NotesLibraryView: View {
                     .modifier(AtticDeleteGapMotion(
                         ids: model.orderedIDs(model.unfolded(groups)),
                         travel: AtticMotionPreset.settle.animation(reduceMotion: design.reduceMotion),
-                        isDeleted: { store.note(withID: $0) == nil }))
+                        isDeleted: { store.record(withID: $0) == nil }))
                 }
             }
             .contentMargins(.top, restTop, for: .scrollContent)
@@ -738,6 +740,9 @@ private struct PreparedNotesLibraryRow: View, Equatable {
     let onShowActions: () -> Void
     let onOpen: () -> Void
     var body: some View {
+        #if DEBUG
+        let _ = NotesLibraryView.rowBodyEvaluations += 1
+        #endif
         NotesLibraryRow(details: library.libraryRow(row, store: store), thumbnails: library.thumbnails,
                         isSelected: isSelected, isHighlighted: isHighlighted,
                         commands: commands, anchors: anchors, onShowActions: onShowActions, onOpen: onOpen)
@@ -767,8 +772,11 @@ private struct PreparedNotesBoardCard: View, Equatable {
     let onShowActions: () -> Void
     let onOpen: () -> Void
     var body: some View {
+        #if DEBUG
+        let _ = NotesLibraryView.rowBodyEvaluations += 1
+        #endif
         NotesBoardCard(details: library.libraryRow(row, store: store),
-                       pinned: store.note(withID: row.id)?.isPinned ?? false,
+                       pinned: store.record(withID: row.id)?.isPinned ?? false,
                        isSelected: isSelected, isHighlighted: isHighlighted,
                        commands: commands, anchors: anchors, onShowActions: onShowActions, onOpen: onOpen)
     }
