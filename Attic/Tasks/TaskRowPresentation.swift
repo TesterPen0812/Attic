@@ -54,8 +54,8 @@ enum TaskRowPresentation {
     /// The row model for a main task. `subtasks` are its children in
     /// display order (the "1/3" checklist count), or empty.
     static func row(
-        for task: TaskItem,
-        subtasks: [TaskItem],
+        for task: TaskRecord,
+        subtasks: [TaskRecord],
         today: DueDay,
         calendar: Calendar,
         locale: Locale

@@ -243,13 +243,17 @@ final class NotesLibraryModel: ObservableObject {
         taskMetadataKey = (revision, owners)
         taskMetadataUnread = false
         let ids = Array(owners)
-        guard !ids.isEmpty else { return [:] }
+        guard !ids.isEmpty else {
+            unreadableItemWriting = (noteRevision, [:])
+            return [:]
+        }
         taskMetadataFetchCount += 1
         let context = ModelContext(store.container)
         guard let rows = try? context.fetch(FetchDescriptor<TaskItem>(predicate: #Predicate { ids.contains($0.id) })) else {
             taskMetadataUnread = true
             return [:]
         }
+        readUnreadableItemWriting(store, owners: owners, noteRevision: noteRevision, in: context)
         var unsettled = Set<UUID>()
         for row in rows where row.parentID != nil || row.deletedAt != nil { unsettled.insert(row.id) }
         return Dictionary(uniqueKeysWithValues: TaskStore.canonicalReplicas(from: rows).map {
@@ -262,6 +266,40 @@ final class NotesLibraryModel: ObservableObject {
         note.taskID.flatMap { taskMetadata[$0]?.tags } ?? note.tags
     }
 
+    /// Items whose note holds no document this build can read (plain text from older builds), and
+    /// for each whether it has writing by `TaskNoteConversion.hasWriting`: the stores are asked
+    /// here, when the owners are read or a note of one changes, so a row's body asks nothing.
+    /// Current for one note revision.
+    private var unreadableItemWriting: (noteRevision: UInt64, byTask: [UUID: Bool]) = (0, [:])
+
+    private func readUnreadableItemWriting(_ store: NoteStore, owners: Set<UUID>, noteRevision: UInt64, in context: ModelContext? = nil) {
+        var found: [UUID: Bool] = [:]
+        var context = context
+        for owner in owners {
+            guard let noteID = store.itemWritingIDs[owner], let record = store.record(withID: noteID), record.taskID == owner,
+                  writing(of: record, store: store) == .unreadable else { continue }
+            let reading = context ?? ModelContext(store.container)
+            context = reading
+            found[owner] = TaskNoteConversion.hasWriting(owner, in: reading)
+        }
+        unreadableItemWriting = (noteRevision, found)
+    }
+
+    /// A note revision moved without the owners being read again: the unreadable items' answers
+    /// are asked again when a note of one may have changed, and carried over otherwise.
+    private func carryUnreadableItemWriting(_ store: NoteStore, owners: Set<UUID>, to noteRevision: UInt64, changed: Set<UUID>?) {
+        guard unreadableItemWriting.noteRevision != noteRevision else { return }
+        let known = unreadableItemWriting.byTask
+        if let changed, known.isEmpty || changed.allSatisfy({ id in
+            guard let owner = store.record(withID: id)?.taskID else { return store.record(withID: id) != nil }
+            return known[owner] == nil
+        }) {
+            unreadableItemWriting.noteRevision = noteRevision
+            return
+        }
+        readUnreadableItemWriting(store, owners: owners, noteRevision: noteRevision)
+    }
+
     /// What a library row's Add to Tasks / Remove from Tasks command needs to know about an item
     /// in Tasks, from the values this model already keeps for its rows, so a row's body asks no
     /// store. Nil when they do not cover it (the owner read failed or is not current, the note is
@@ -271,11 +309,19 @@ final class NotesLibraryModel: ObservableObject {
               let key = taskMetadataKey, key.owners.contains(taskID),
               key.revision == (taskStore == nil ? store.revision : taskRevision),
               store.itemWritingIDs[taskID] == noteID,
-              let record = store.record(withID: noteID), record.taskID == taskID,
-              writing(of: record, store: store) == .has else { return nil }
+              let record = store.record(withID: noteID), record.taskID == taskID else { return nil }
+        var unreadable: Bool?
+        switch writing(of: record, store: store) {
+        case .has: break
+        case .none: return nil
+        case .unreadable:
+            // No document to judge here: the answer the stores gave when this revision was read.
+            guard unreadableItemWriting.noteRevision == store.revision, let known = unreadableItemWriting.byTask[taskID] else { return nil }
+            unreadable = known
+        }
         // No stored task: no command, and the note's own tags.
         guard let task = taskMetadata[taskID] else { return (false, false, nil) }
-        return (task.isLiveRoot, task.isSubtask, task.isListed ? task.tags : nil)
+        return (unreadable ?? task.isLiveRoot, task.isSubtask, task.isListed ? task.tags : nil)
     }
 
     private struct RowsKey: Equatable {
@@ -396,6 +442,9 @@ final class NotesLibraryModel: ObservableObject {
         // A note gained or lost its task: the owners' values, once they have been read at all.
         if taskStore != nil, taskMetadataKey != nil, owners.moved {
             taskMetadata = readTaskMetadata(store, noteRevision: revision)
+        }
+        if taskMetadataKey != nil {
+            carryUnreadableItemWriting(store, owners: owners.owners, to: revision, changed: store.revisionChangedNoteIDs)
         }
         // The waiting proposals, kept current while the rows are on screen. The rows make the first
         // read after the library appears themselves (`groups`), so a library whose rows were never
