@@ -1318,6 +1318,35 @@ final class Draw3PageTests: XCTestCase {
     }
 
     /// A later copy (or another app's) wins over a picture still drawing.
+    /// Review of PR 96 (14 Dec): clipboard managers ask for the picture on
+    /// every ⌘C, and drawing it on the main thread then stalled typing and
+    /// drawing (123 ms median for a 405-object board, opt=1). The picture is
+    /// drawn off the main thread as soon as it is promised, and an app that
+    /// asks gets that copy.
+    func testV02ThePromisedPictureIsDrawnOffTheMainThreadBeforeAnyoneAsks() async throws {
+        final class Seen: @unchecked Sendable {
+            let lock = NSLock(); var onMain: [Bool] = []
+            func add(_ value: Bool) { lock.lock(); onMain.append(value); lock.unlock() }
+            var all: [Bool] { lock.lock(); defer { lock.unlock() }; return onMain }
+        }
+        let seen = Seen()
+        let drawn = expectation(description: "the picture is drawn without being asked for")
+        DrawPicturePromise.drawnForTesting = { onMain in seen.add(onMain); drawn.fulfill() }
+        defer { DrawPicturePromise.drawnForTesting = nil }
+        let rectangle = DrawObject(frame: DrawFrame(x: 10, y: 10, width: 40, height: 30), content: .shape(.rectangle))
+        put(rectangle)
+        model.setTool(.select)
+        model.select([rectangle.id])
+        XCTAssertTrue(model.handleKey(DrawKey(characters: "c", command: true)))
+        await fulfillment(of: [drawn], timeout: 5)
+        XCTAssertEqual(seen.all, [false], "drawn once, off the main thread")
+        let png = try XCTUnwrap(model.pasteboard.pasteboardItems?.first?.data(forType: .png).flatMap(Draw3Images.cgImage))
+        let expected = DrawGeometry.bounds(rectangle).insetBy(dx: -DrawExport.margin, dy: -DrawExport.margin)
+        XCTAssertEqual(png.width, Int((expected.width * 2).rounded(.up)), "an app that asks gets that picture")
+        XCTAssertEqual(seen.all, [false], "asking draws nothing more")
+        XCTAssertFalse(model.pasteboardHasImage, "Draw reads its own objects first")
+    }
+
     func testV02ALatePictureNeverOverwritesANewerCopy() async throws {
         let gate = Draw3Gate()
         let first = DrawObject(frame: DrawFrame(x: 0, y: 0, width: 20, height: 20), content: .shape(.rectangle))

@@ -171,24 +171,45 @@ extension DrawPageModel {
 }
 
 /// The picture a ⌘C or ⌘X promises other apps (AUDIT-V-02): a PNG of the
-/// copied objects on the board colour, or of one image's own pixels, made
-/// only when an app asks for it.
+/// copied objects on the board colour, or of one image's own pixels. It is
+/// drawn off the main thread as soon as it is promised: clipboard managers
+/// ask on every copy, and drawing it when asked would stall the main thread
+/// (123 ms median for a 405-object board, opt=1). An app that asks before it
+/// is ready waits for that drawing, never a second one.
 final class DrawPicturePromise: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable {
-    private let objects: [DrawObject]
-    private let dark: Bool
-    private let original: Data?
+    private let ready = NSCondition()
+    private var drawn = false
+    private var png: Data?
 
     init(objects: [DrawObject], dark: Bool, original: Data?) {
-        self.objects = objects
-        self.dark = dark
-        self.original = original
+        super.init()
+        Task.detached(priority: .userInitiated) { [self] in
+            let png = original.map(DrawImageActions.png(of:)) ?? DrawExport.render(objects, format: .png, dark: dark)
+            #if DEBUG
+            Self.drawnForTesting?(Thread.isMainThread)
+            #endif
+            ready.lock()
+            self.png = png
+            drawn = true
+            ready.broadcast()
+            ready.unlock()
+        }
     }
 
     func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
         guard type == .png else { return }
-        let png = original.map(DrawImageActions.png(of:)) ?? DrawExport.render(objects, format: .png, dark: dark)
+        ready.lock()
+        while !drawn { ready.wait() }
+        let png = png
+        ready.unlock()
         if let png { item.setData(png, forType: .png) }
     }
+
+    #if DEBUG
+    /// Tests only: called once a picture is drawn, with whether it was
+    /// drawn on the main thread. Nil in production.
+    nonisolated(unsafe) static var drawnForTesting: ((Bool) -> Void)?
+    #endif
 }
 
 /// Where an import lands: its canvas and that canvas's view at the drop.
