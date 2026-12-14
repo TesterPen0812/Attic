@@ -659,6 +659,13 @@ final class KeptPageParkingWindow: NSWindow {
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+    /// No parked view takes the keyboard here: page code that claims focus
+    /// on a window move gets `false`, as a hidden page does from the panel
+    /// (`AtticPanel.makeFirstResponder`). Giving it up is allowed.
+    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        guard responder == nil || responder === self else { return false }
+        return super.makeFirstResponder(responder)
+    }
     // Never ordered in: no window-server window is ever made for it.
     override func makeKeyAndOrderFront(_ sender: Any?) {}
     override func orderFront(_ sender: Any?) {}

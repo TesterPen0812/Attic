@@ -1071,4 +1071,34 @@ extension KeptContentHostTests {
         XCTAssertNil(weakParking, "the parking window goes with the window it serves")
         XCTAssertNil(weakContainer, "a page parked from a window that is gone does not live on")
     }
+
+    /// Review S1: a parked page's view never becomes first responder of the
+    /// parking window. Page code that claims focus on a window move (the
+    /// failed task-note opening's Escape receiver, the callout icon, the
+    /// editor's focus restores) gets `false` while the page is parked, as it
+    /// would from the panel for a hidden page (`AtticPanel.makeFirstResponder`).
+    func testPWAParkedViewCannotBecomeFirstResponderOfTheParkingWindow() throws {
+        final class Focusable: NSView { override var acceptsFirstResponder: Bool { true } }
+        let served = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.borderless],
+                              backing: .buffered, defer: true)
+        served.isReleasedWhenClosed = false
+        defer { served.close() }
+        let slot = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        served.contentView = slot
+        let container = NSView(frame: slot.bounds)
+        let view = Focusable(frame: CGRect(x: 0, y: 0, width: 20, height: 20))
+        container.addSubview(view)
+        slot.addSubview(container)
+        let berth = KeptPageParkingWindow.berth(serving: served, for: container, from: slot)
+        berth.addSubview(container)
+        defer { container.removeFromSuperview(); berth.leave() }
+        let parking = try XCTUnwrap(view.window as? KeptPageParkingWindow, "harness: the view is parked")
+        XCTAssertFalse(parking.makeFirstResponder(view), "a parked view's claim on the keyboard is refused")
+        XCTAssertFalse(parking.firstResponder === view, "and it is not the parking window's first responder")
+        XCTAssertTrue(parking.makeFirstResponder(nil), "giving the keyboard up is still allowed")
+        XCTAssertFalse(parking.canBecomeKey)
+        XCTAssertFalse(parking.canBecomeMain)
+        slot.addSubview(container)
+        XCTAssertTrue(served.makeFirstResponder(view), "back in its window, the view may take the keyboard again")
+    }
 }
