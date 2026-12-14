@@ -72,6 +72,7 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
             // before the slide's first frame, and the claim that follows
             // (`isInteractive`, set after this in `updateNSView`) finds it
             // in its window.
+            LadderR3.drawn(self)
             reattach()
             hideTurnPassesLeft = 0
             holdsLayout = false
@@ -311,6 +312,23 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
     /// this host lays out alone.
     override func layout() {
         LadderCount.add(.keptLayout)
+        if r3LogLayout, isDrawn, !holdsLayout {
+            r3LogLayout = false
+            let t0 = CACurrentMediaTime()
+            defer { LadderR3.err(String(format: "LHL t=%.4f us=%d host=%@", t0, Int((CACurrentMediaTime() - t0) * 1e6), LadderR3.name(self))) }
+            r3Layout()
+            return
+        }
+        r3Layout()
+    }
+
+    var r3LogLayout = false
+    var r3Backing = 0
+    var r3Appearance = 0
+    override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); r3Backing += 1 }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); r3Appearance += 1 }
+
+    private func r3Layout() {
         #if DEBUG
         KeptContentHostCounts.layout(interactive: isInteractive, host: self)
         #endif
@@ -392,7 +410,9 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
             place.appearance = parent.effectiveAppearance
         }
         detachment.hold(container, from: parent)
+        let r3t0 = CACurrentMediaTime(); let r3from = window
         if let place { place.addSubview(container) } else { container.removeFromSuperview() }
+        LadderR3.parked(self, us: Int((CACurrentMediaTime() - r3t0) * 1e6), t: r3t0, from: r3from)
         LadderCount.add(.conceal)
         LadderCount.add(.mConcealed, 1)
         #if DEBUG
@@ -407,7 +427,9 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
         defer { detachment.release() }
         guard let parent = detachment.parent else { return }
         container.frame = parent.bounds
+        let r3t0 = CACurrentMediaTime(); let r3from = window
         parent.addSubview(container)
+        LadderR3.returned(self, us: Int((CACurrentMediaTime() - r3t0) * 1e6), t: r3t0, from: r3from)
         LadderCount.add(.restore)
         LadderCount.add(.mConcealed, -1)
         #if DEBUG

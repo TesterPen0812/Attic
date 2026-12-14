@@ -2472,8 +2472,10 @@ final class AtticPanelHostingView: NSHostingView<AtticPanelView> {
             startEscapeMonitoring()
             window.makeKey()
             onLiveResizeBegan?()
+            LadderR3.err(String(format: "LRZ t=%.4f began edges=%@ key=%d", CACurrentMediaTime(), String(describing: edges), window.isKeyWindow ? 1 : 0))
             return
         }
+        LadderR3.err(String(format: "LRZ t=%.4f none policy=(%.1f,%.1f) bounds=%@", CACurrentMediaTime(), policyPoint.x, policyPoint.y, NSStringFromRect(bounds)))
         guard AtticPanelDragPolicy.isTopDragPoint(
             policyPoint,
             in: bounds,
@@ -2509,6 +2511,7 @@ final class AtticPanelHostingView: NSHostingView<AtticPanelView> {
             return
         }
         if let session = resizeSession {
+            LadderR3.resizeDrags += 1
             let mouseLocation = window.convertPoint(toScreen: event.locationInWindow)
             let delta = CGPoint(
                 x: mouseLocation.x - session.initialMouseLocation.x,
@@ -2601,6 +2604,7 @@ final class AtticPanelHostingView: NSHostingView<AtticPanelView> {
         guard let cancellation = interactionLifecycle.cancel(reason: reason) else {
             return
         }
+        LadderR3.err(String(format: "LCX t=%.4f reason=%@", CACurrentMediaTime(), String(describing: reason)))
         resizeSession = nil
         moveSession = nil
         stopEscapeMonitoring()

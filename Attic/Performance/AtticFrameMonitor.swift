@@ -88,6 +88,7 @@ enum Ladder {
             + " floor=\(floor ? "on" : "off") count=\(LadderCount.on ? 1 : 0) unknown=[\(unknown.joined(separator: ","))] park=\(KeptContentDetachment.form.rawValue)"
         FileHandle.standardError.write(Data((line + "\n").utf8))
         LadderProbe.observe()
+        LadderR3.install()
     }
 }
 
@@ -277,4 +278,68 @@ extension View {
 struct LadderHiddenHost: ViewModifier {
     let hide: Bool
     func body(content: Content) -> some View { content.disabled(hide).accessibilityHidden(hide) }
+}
+
+
+// MARK: - page-detach round 3 (scratch, never merged): item 1 (what a resize's mouse-down hit) and item 2 (the return)
+
+@MainActor
+enum LadderR3 {
+    static var drags = 0
+    static var resizeDrags = 0
+    static func err(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+    static func name(_ host: KeptContentHostingView) -> String {
+        var v: NSView? = host
+        while let c = v { if case .page(let p)? = PanelPageKeyboard.membership(of: c) { return "\(p)" }; v = c.superview }
+        return "h\(UInt(bitPattern: ObjectIdentifier(host).hashValue) % 10_000)"
+    }
+    static func winLine(_ w: NSWindow?) -> String {
+        guard let w else { return "none" }
+        return "\(type(of: w))#\(w.windowNumber) vis=\(w.isVisible ? 1 : 0) key=\(w.isKeyWindow ? 1 : 0) main=\(w.isMainWindow ? 1 : 0)"
+            + " occ=\(w.occlusionState.contains(.visible) ? 1 : 0) scale=\(w.backingScaleFactor) screen=\(w.screen.map { NSStringFromRect($0.frame) } ?? "nil")"
+            + " ap=\(w.appearance?.name.rawValue ?? "nil")/\(w.effectiveAppearance.name.rawValue)"
+    }
+    static func parkLine() -> String {
+        let w = NSApp.windows.first { $0.contentView is KeptPageParkingView }
+        return w.map { "pw=[\(winLine($0)) frame=\(NSStringFromRect($0.frame)) parked=\($0.contentView?.subviews.count ?? 0)]" } ?? "pw=[none]"
+    }
+    static func install() {
+        NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { e in
+            MainActor.assumeIsolated { see(e) }
+            return e
+        }
+    }
+    static func see(_ e: NSEvent) {
+            switch e.type {
+            case .leftMouseDown:
+                drags = 0; resizeDrags = 0
+                var hit = "none"
+                if let cv = e.window?.contentView, let sv = cv.superview {
+                    hit = cv.hitTest(sv.convert(e.locationInWindow, from: nil)).map { "\(type(of: $0))" } ?? "nil"
+                }
+                err(String(format: "LMD t=%.4f ev=%.4f loc=(%.1f,%.1f) win=[%@] hit=%@ keyWin=%@ wins=%d %@", CACurrentMediaTime(), e.timestamp,
+                           NSEvent.mouseLocation.x, NSEvent.mouseLocation.y, winLine(e.window), hit,
+                           NSApp.keyWindow.map { "\(type(of: $0))#\($0.windowNumber)" } ?? "nil", NSApp.windows.count, parkLine()))
+            case .leftMouseDragged: drags += 1
+            case .leftMouseUp:
+                err(String(format: "LMU t=%.4f drags=%d resizeDrags=%d win=%@ frame=%@", CACurrentMediaTime(), drags, resizeDrags,
+                           e.window.map { "\(type(of: $0))#\($0.windowNumber)" } ?? "nil", e.window.map { NSStringFromRect($0.frame) } ?? "-"))
+            default: break
+            }
+    }
+    static func drawn(_ host: KeptContentHostingView) {
+        host.r3LogLayout = true
+        err(String(format: "LDR t=%.4f host=%@ inWin=%@ bp=%d eap=%d", CACurrentMediaTime(), name(host),
+                   host.window.map { "\(type(of: $0))" } ?? "nil", host.r3Backing, host.r3Appearance))
+        host.r3Backing = 0; host.r3Appearance = 0
+    }
+    static func parked(_ host: KeptContentHostingView, us: Int, t: Double, from: NSWindow?) {
+        err(String(format: "LPK t=%.4f us=%d host=%@ from=[%@] to=[%@] bp=%d eap=%d", t, us, name(host), winLine(from), winLine(host.window),
+                   host.r3Backing, host.r3Appearance))
+        host.r3Backing = 0; host.r3Appearance = 0
+    }
+    static func returned(_ host: KeptContentHostingView, us: Int, t: Double, from: NSWindow?) {
+        err(String(format: "LRA t=%.4f us=%d host=%@ from=[%@] to=[%@] bp=%d eap=%d", t, us, name(host), winLine(from), winLine(host.window),
+                   host.r3Backing, host.r3Appearance))
+    }
 }
