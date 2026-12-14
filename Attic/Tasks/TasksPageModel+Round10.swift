@@ -14,12 +14,12 @@ extension TasksPageModel {
     func export(_ ids: [UUID]) -> TasksTextExport? {
         var items: [TasksTextExport.Item] = []
         for id in ids {
-            guard let task = store.listedTask(withID: id) else { continue }
+            guard let task = store.listedRecord(withID: id) else { continue }
             // A live family's subtasks, or a Done-log family's (they left
             // with it); one that cannot be read stops the whole export, so
             // no copy or drag goes out without its subtasks (GPT-6.1's
             // review). The store reports the failure.
-            guard let subtasks = try? store.readListedSubtasks(of: id) else { return nil }
+            guard let subtasks = try? store.readListedSubtaskRecords(of: id) else { return nil }
             items.append(TasksTextExport.Item(
                 title: task.title,
                 isDone: task.status == .done,
@@ -55,7 +55,7 @@ extension TasksPageModel {
     @discardableResult
     func duplicate(_ ids: [UUID]) -> CommandOutcome {
         settlePendingCompletionAcknowledgements()
-        let sources = ids.compactMap { store.listedTask(withID: $0) }
+        let sources = ids.compactMap { store.listedRecord(withID: $0) }
         guard !sources.isEmpty else { return .failed(.taskGone) }
         guard let copies = library.duplicateTasks(sources.map(\.id)) else {
             return library.lastFailure.map { CommandOutcome.failed($0) } ?? .failed(.taskGone)
@@ -79,7 +79,7 @@ extension TasksPageModel {
 
     /// Return on a subtask (or Rename): its title in place.
     func beginRenamingSubtask(_ id: UUID) {
-        guard let task = store.task(withID: id), task.parentID != nil, renamingSubtaskID != id else { return }
+        guard let task = store.record(withID: id), task.parentID != nil, renamingSubtaskID != id else { return }
         guard finishEditing() else { return }
         subtaskRename = task.title
         renamingSubtaskParentID = task.parentID
@@ -94,7 +94,7 @@ extension TasksPageModel {
         settlePendingCompletionAcknowledgements()
         guard let id = renamingSubtaskID else { return true }
         let title = subtaskRename.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let task = store.task(withID: id), !title.isEmpty, title != task.title else {
+        guard let task = store.record(withID: id), !title.isEmpty, title != task.title else {
             // Nothing to save (put back to the original, emptied, or its
             // task is gone): a failure from an earlier try is over too
             // (round 12, P2-1: it kept the page's unsaved-edit hold).
@@ -121,10 +121,10 @@ extension TasksPageModel {
     @discardableResult
     func submitSubtaskRename() -> Bool {
         guard let id = renamingSubtaskID else { return true }
-        let parent = renamingSubtaskParentID ?? store.task(withID: id)?.parentID
+        let parent = renamingSubtaskParentID ?? store.record(withID: id)?.parentID
         let emptied = subtaskRename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard commitSubtaskRename() else { return false }
-        if !emptied, let parent, store.task(withID: parent) != nil { beginAddingSubtask(to: parent) }
+        if !emptied, let parent, store.record(withID: parent) != nil { beginAddingSubtask(to: parent) }
         return true
     }
 
@@ -139,7 +139,7 @@ extension TasksPageModel {
     @discardableResult
     func deleteSubtask(_ id: UUID) -> CommandOutcome {
         settlePendingCompletionAcknowledgements()
-        guard let task = store.task(withID: id), task.parentID != nil else { return .failed(.taskGone) }
+        guard let task = store.record(withID: id), task.parentID != nil else { return .failed(.taskGone) }
         let title = task.title
         let outcome = library.deleteTasks([id])
         guard outcome.isApplied else { return outcome }
@@ -153,8 +153,8 @@ extension TasksPageModel {
     @discardableResult
     func moveSubtask(_ id: UUID, by offset: Int) -> CommandOutcome {
         settlePendingCompletionAcknowledgements()
-        guard let task = store.task(withID: id), let parentID = task.parentID else { return .failed(.taskGone) }
-        let siblings = store.subtasks(of: parentID).filter { ($0.status == .done) == (task.status == .done) }
+        guard let task = store.record(withID: id), let parentID = task.parentID else { return .failed(.taskGone) }
+        let siblings = store.subtaskRecords(of: parentID).filter { ($0.status == .done) == (task.status == .done) }
         guard let index = siblings.firstIndex(where: { $0.id == id }),
               siblings.indices.contains(index + offset) else { return .applied }
         // The quick look keeps its order while open (review 21); a move is
@@ -164,8 +164,8 @@ extension TasksPageModel {
     }
 
     func reorderSubtask(_ id: UUID, toGroupIndex destination: Int, group: [UUID]) -> CommandOutcome {
-        guard let task = store.task(withID: id), let parent = task.parentID else { return .failed(.taskGone) }
-        let siblings = quickLookSubtasks(of: parent, store.subtasks(of: parent))
+        guard let task = store.record(withID: id), let parent = task.parentID else { return .failed(.taskGone) }
+        let siblings = quickLookSubtasks(of: parent, store.subtaskRecords(of: parent))
             .filter { ($0.status == .done) == (task.status == .done) }.map(\.id)
         guard group == siblings, let start = siblings.firstIndex(of: id), siblings.indices.contains(destination) else {
             return .applied // The family changed during the drag: settle back.
@@ -176,6 +176,6 @@ extension TasksPageModel {
     /// The subtasks a quick look's keys and menu act on, in the order it
     /// shows them.
     func quickLookSubtaskIDs(of parentID: UUID) -> [UUID] {
-        quickLookSubtasks(of: parentID, store.subtasks(of: parentID)).map(\.id)
+        quickLookSubtasks(of: parentID, store.subtaskRecords(of: parentID)).map(\.id)
     }
 }

@@ -63,6 +63,9 @@ struct TasksDonePage<Cell: View>: View {
     @Environment(\.atticDesign) private var design
 
     var body: some View {
+        #if DEBUG
+        let _ = TasksPageRenderProbe.doneBodyRuns += 1
+        #endif
         let days = model.doneDays()
         let runs = TasksSelectionRuns.make(ids: days.flatMap { $0.rows.map(\.id) },
                                           selected: model.selection, expanded: model.expanded)

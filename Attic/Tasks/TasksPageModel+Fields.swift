@@ -20,16 +20,16 @@ extension TasksPageModel {
     /// The library's tags, most used first.
     var allTags: [String] { library.tags.names }
 
-    func dueDay(of id: UUID) -> DueDay? { store.listedTask(withID: id)?.dueDay }
+    func dueDay(of id: UUID) -> DueDay? { store.listedRecord(withID: id)?.dueDay }
 
     /// A task wherever it is listed: the lists, or the Done log (round 10:
     /// Done's rows take the same edits, without changing completion).
-    func listedTask(_ id: UUID) -> TaskItem? { store.listedTask(withID: id) }
+    func listedTask(_ id: UUID) -> TaskRecord? { store.listedRecord(withID: id) }
 
     /// Some of `ids` are only in the Done log: their edits go through the
     /// listed route (`AtticLibrary.updateListedTasks`).
     func reachesDoneLog(_ ids: [UUID]) -> Bool {
-        ids.contains { store.task(withID: $0) == nil && store.listedTask(withID: $0) != nil }
+        ids.contains { store.record(withID: $0) == nil && store.listedRecord(withID: $0) != nil }
     }
 
     /// The due day of every target, or nil when they differ or have none.
@@ -74,7 +74,7 @@ extension TasksPageModel {
     @discardableResult
     func moveToDay(_ id: UUID, _ drop: TasksDayDrop) -> CommandOutcome {
         settlePendingCompletionAcknowledgements()
-        guard let task = store.task(withID: id) else { return .failed(.taskGone) }
+        guard let task = store.record(withID: id) else { return .failed(.taskGone) }
         let day: DueDay?
         switch drop.change {
         case .day(let target): day = target

@@ -865,6 +865,8 @@ final class NotesPageController: ObservableObject {
 
     private var newestRecovered: NoteSession?
     private var isPageVisible = false
+    /// All notes' rows are on screen: the page is shown and rests on its library.
+    var showsLibraryRows: Bool { isPageVisible && isLibraryPresented }
     /// New Note from the menu bar before the page first appeared: honoured
     /// by `start()` (after a recovered draft, which always opens first).
     private var pendingNewNote = false
@@ -1145,7 +1147,7 @@ final class NotesPageController: ObservableObject {
         let edits: [NotePendingEdit]
         do {
             edits = try store.readPendingEdits(noteID: session.noteID,
-                taskID: session.pendingTaskID ?? store.note(withID: session.noteID)?.taskID)
+                taskID: session.pendingTaskID ?? store.record(withID: session.noteID)?.taskID)
         } catch {
             store.reportProposalReadFailure(error)
             return proposalStatusCache[session.noteID]?.agent
@@ -1184,7 +1186,7 @@ final class NotesPageController: ObservableObject {
         if session.isImporting { items.append(.importing) }
         if let notice = session.noticeValue { items.append(.notice(notice)) }
         if let reason = session.readOnlyReason { items.append(.readOnly(reason.message)) }
-        if let note = store.note(withID: session.noteID), let editor = note.externalEditorName, let time = note.externalEditedAt {
+        if let note = store.record(withID: session.noteID), let editor = note.externalEditorName, let time = note.externalEditedAt {
             items.append(.editedBy(editor, time))
         }
         return items
@@ -4570,12 +4572,21 @@ extension NotesPageController {
         return nil
     }
 
-    func copyMarkdown(noteID: UUID) {
+    /// Copy as Markdown. `toasts` is the panel the copy was made in (the
+    /// Notes editor, a library row, a task's note): its toast confirms it.
+    func copyMarkdown(noteID: UUID, to pasteboard: NSPasteboard = .general, confirmingIn toasts: PanelToastCenter?) {
         guard let text = markdown(noteID: noteID) else { return }
-        let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
+        guard pasteboard.setString(text, forType: .string) else { return }
+        // AUDIT-N-38: a short confirmation where the copy was made, which
+        // goes by itself. Never on a note's status slot (PR 94 B2, Q5), and
+        // never over another toast, whose button (Undo, a failure's OK or
+        // Retry) may still be wanted.
+        guard let toasts, toasts.current == nil || toasts.current?.message == Self.markdownCopiedMessage else { return }
+        toasts.show(Self.markdownCopiedMessage, actionTitle: String(localized: "OK"), answersUndoKey: false, action: {})
     }
+
+    static var markdownCopiedMessage: String { String(localized: "Copied as Markdown") }
 
     /// The note the library selects: the one on screen, else (from a new
     /// draft or after a delete) the last note visited.

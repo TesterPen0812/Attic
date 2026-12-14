@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftData
 import CryptoKit
 import XCTest
@@ -193,6 +194,90 @@ final class NotesPageControllerTests: XCTestCase {
     }
 
     #if !ATTIC_GENERATED_TESTS
+    // AUDIT-N-38: Copy as Markdown says that it copied, in a short toast in
+    // the panel the copy was made in, which goes by itself (PR 94 round 1:
+    // the status-slot notice it replaces stuck until Dismiss).
+    func testAuditN38CopyAsMarkdownSaysItCopied() async throws {
+        let controller = makeController()
+        await controller.startAndWait()
+        let session = try XCTUnwrap(controller.active)
+        let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+        let toasts = PanelToastCenter()
+        controller.copyMarkdown(noteID: session.noteID, to: board, confirmingIn: toasts)
+        XCTAssertEqual(board.string(forType: .string), controller.markdown(noteID: session.noteID), "the Markdown is on the pasteboard")
+        XCTAssertEqual(toasts.current?.message, "Copied as Markdown")
+        XCTAssertEqual(toasts.current?.isFailure, false)
+        XCTAssertEqual(toasts.current?.answersUndoKey, false, "⌘Z is never this toast's")
+        XCTAssertTrue(toasts.hasPendingDismissalForTesting, "it goes away by itself")
+        XCTAssertNil(session.noticeValue, "the note's status slot is untouched")
+        // A second copy while it shows keeps one toast.
+        controller.copyMarkdown(noteID: session.noteID, to: board, confirmingIn: toasts)
+        XCTAssertEqual(toasts.current?.message, "Copied as Markdown")
+        // It never covers another toast: a failure, or a delete's Undo.
+        toasts.showFailure("The note couldn’t be deleted.")
+        controller.copyMarkdown(noteID: session.noteID, to: board, confirmingIn: toasts)
+        XCTAssertEqual(toasts.current?.message, "The note couldn’t be deleted.")
+        toasts.dismiss()
+        let undo = toasts.show("Note deleted", answersUndoKey: false, action: {})
+        controller.copyMarkdown(noteID: session.noteID, to: board, confirmingIn: toasts)
+        XCTAssertEqual(toasts.current?.id, undo.id, "the delete's Undo stays")
+        XCTAssertEqual(board.string(forType: .string), controller.markdown(noteID: session.noteID), "it still copies")
+        // It goes by itself.
+        toasts.dismiss()
+        toasts.holdDuration = 0.05
+        controller.copyMarkdown(noteID: session.noteID, to: board, confirmingIn: toasts)
+        XCTAssertNotNil(toasts.current)
+        // Waits on the toast itself, with a deadline (Scripts/check_test_waits.py).
+        let gone = expectation(description: "the confirmation went by itself")
+        let watch = toasts.$current.dropFirst().sink { if $0 == nil { gone.fulfill() } }
+        await fulfillment(of: [gone], timeout: 2)
+        watch.cancel()
+        XCTAssertNil(toasts.current, "the confirmation went by itself")
+    }
+
+    // AUDIT-N-38 (PR 94 review B2): copying a note that is not the open one
+    // (a task's note, a library row) never puts anything on the open note.
+    func testAuditN38CopyingAnotherNoteLeavesTheOpenNoteAlone() async throws {
+        let (openID, _) = try store.createDocumentNote(id: UUID(), document: NoteDocument(blocks: [.text("Open one")])).get()
+        let (otherID, _) = try store.createDocumentNote(id: UUID(), document: NoteDocument(blocks: [.text("Other one"), .text("Body")])).get()
+        let controller = makeController()
+        await controller.startAndWait()
+        await XCTAssertTrueAsync(await controller.openDurably(noteID: openID))
+        controller.dismissLibrary()
+        let open = try XCTUnwrap(controller.active)
+        XCTAssertEqual(open.noteID, openID)
+        let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+        let before = controller.statusItems(for: open)
+        let toasts = PanelToastCenter()
+        controller.copyMarkdown(noteID: otherID, to: board, confirmingIn: toasts)
+        XCTAssertEqual(board.string(forType: .string), controller.markdown(noteID: otherID), "the copied note's Markdown")
+        XCTAssertNil(open.noticeValue, "the open note says nothing about another note's copy")
+        XCTAssertEqual(controller.statusItems(for: open), before)
+        XCTAssertEqual(toasts.current?.message, "Copied as Markdown", "the panel the copy was made in says it")
+    }
+
+    // AUDIT-N-38 (PR 94 review Q5): the confirmation never joins the note's
+    // status slot, so the unsaved warning stays alone with its inline
+    // action and its ✕ (NoteStatusSlot shows those only for one item).
+    func testAuditN38CopyKeepsTheUnsavedWarningAlone() async throws {
+        let controller = makeController()
+        await controller.startAndWait()
+        let session = try XCTUnwrap(controller.active)
+        type("Draft to copy", into: session)
+        gate.shouldFail = true
+        _ = await controller.preserveAllDurably()
+        guard case .notSaved = session.state else { return XCTFail("expected Not saved, got \(session.state)") }
+        let before = controller.statusItems(for: session)
+        XCTAssertEqual(before.count, 1)
+        let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+        let toasts = PanelToastCenter()
+        controller.copyMarkdown(noteID: session.noteID, to: board, confirmingIn: toasts)
+        XCTAssertEqual(board.string(forType: .string), controller.markdown(noteID: session.noteID))
+        XCTAssertEqual(toasts.current?.message, "Copied as Markdown")
+        XCTAssertEqual(controller.statusItems(for: session), before, "the warning stays the slot's one item")
+        XCTAssertNil(session.noticeValue)
+    }
+
     func testU05OversizedClipboardImageNeverCreatesAFileOrImport() async throws {
         let controller = makeController()
         await controller.startAndWait()
