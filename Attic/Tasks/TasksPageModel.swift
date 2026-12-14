@@ -3709,8 +3709,10 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         let hadPending = acknowledgedTaskCommand != nil || !completingAfterAcknowledgement.isEmpty
         let savedPending = settlePendingCompletionAcknowledgements()
         // A failed acknowledged click never acquired an Undo step. Do not
-        // let ⌘Z reach back into an unrelated earlier saved task edit.
-        if hadPending && !savedPending { return .applied }
+        // let ⌘Z reach back into an unrelated earlier saved task edit. A
+        // toast's Undo names its step and can't reach anything else: it
+        // undoes that step, or its failure says why (review of PR 100).
+        if step == nil, hadPending && !savedPending { return .applied }
         let outcome = step.map { library.undo(in: .tasks, exactly: $0) } ?? library.undo(in: .tasks)
         if outcome.isApplied {
             // Undo may restore a still-held completed row. Show its genuine

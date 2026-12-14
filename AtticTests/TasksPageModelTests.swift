@@ -1569,6 +1569,47 @@ final class ToastUndoExactStepTests: XCTestCase {
         XCTAssertEqual(controller.undoRoute.undoCount(in: .notesLibrary), 1)
     }
 
+    /// Review of PR 100 (14 Dec): a tick still waiting to save does not
+    /// save, and then the toast's Undo is pressed. ⌘Z's guard (a failed tick
+    /// must not let ⌘Z reach an older step) must not swallow the toast's
+    /// exact Undo: the press undoes its step, or the toast says it could
+    /// not. It never closes having done nothing.
+    func testToastUndoAfterAWaitingTickFailsUndoesOrSaysWhy() throws {
+        start()
+        let x = try add("X")
+        let y = try add("Y")
+        XCTAssertTrue(model.delete([x]).isApplied)
+        XCTAssertEqual(toasts.current?.actionTitle, "Undo")
+        var settled: CommandOutcome?
+        model.completeAcknowledged(y) { settled = $0 }
+        gate.shouldFail = true
+        toasts.performAction()
+        XCTAssertEqual(settled.map(\.isApplied), false, "the waiting tick did not save")
+        XCTAssertNil(store.record(withID: x), "nothing could save, so X is still deleted")
+        XCTAssertEqual(toasts.current?.isFailure, true, "the toast says the Undo did not happen; it does not just close")
+
+        gate.shouldFail = false
+        if toasts.current?.isFailure == true { toasts.dismiss() }
+        XCTAssertTrue(model.undo().isApplied, "the step is still there for ⌘Z")
+        XCTAssertNotNil(store.record(withID: x))
+    }
+
+    /// The same press when the waiting tick's task went elsewhere: the tick
+    /// fails with nothing to save, and the toast's own step still undoes.
+    func testToastUndoAfterAWaitingTickOfAGoneTaskStillUndoesItsStep() throws {
+        start()
+        let x = try add("X")
+        let y = try add("Y")
+        XCTAssertTrue(model.delete([x]).isApplied)
+        var settled: CommandOutcome?
+        model.completeAcknowledged(y) { settled = $0 }
+        deleteElsewhere(y)
+        toasts.performAction()
+        XCTAssertEqual(settled.map(\.isApplied), false)
+        XCTAssertNotNil(store.record(withID: x), "the toast's Undo restored X")
+        XCTAssertNil(toasts.current, "and its toast went")
+    }
+
     /// Guard for the family: every Tasks command whose toast offers Undo
     /// names the step that command recorded. An add first leaves its own
     /// step (and no toast); each route's toast then undoes that route's
