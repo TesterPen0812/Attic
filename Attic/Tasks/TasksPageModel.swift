@@ -3174,7 +3174,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         settlePendingCompletionAcknowledgements()
         let changing = ids.filter { store.listedRecord(withID: $0).map { $0.priority != priority } == true }
         guard !changing.isEmpty else { return .applied }
-        let outcome = recordingToastStep {
+        let (outcome, step) = recordingToastStep {
             reachesDoneLog(changing)
                 ? library.updateListedTasks(changing, priority: priority)
                 : changing.count == 1
@@ -3185,7 +3185,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         guard outcome.isApplied else { return outcome }
         pruneInvisibleSelection(on: tab)
         let name = priority.spokenTitle
-        showToast(changing.count == 1 ? name : String(localized: "\(changing.count) tasks: \(name)"))
+        showToast(changing.count == 1 ? name : String(localized: "\(changing.count) tasks: \(name)"), undoing: step)
         return outcome
     }
 
@@ -3195,7 +3195,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         settlePendingCompletionAcknowledgements()
         let movable = ids.filter { store.record(withID: $0).map { $0.listedStatus != .backlog } == true }
         guard !movable.isEmpty else { return .applied }
-        let succeeded = recordingToastStep {
+        let (succeeded, step) = recordingToastStep {
             movable.count == 1
                 ? library.updateTask(movable[0], status: .backlog, allowingUnfinishedSubtasks: true)
                 : library.updateTasks(movable, status: .backlog)
@@ -3203,7 +3203,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         guard succeeded.isApplied else { return succeeded }
         selection.subtract(movable)
         pruneInvisibleSelection(on: tab)
-        showToast(movable.count == 1 ? String(localized: "Moved to Backlog") : String(localized: "Moved \(movable.count) tasks to Backlog"))
+        showToast(movable.count == 1 ? String(localized: "Moved to Backlog") : String(localized: "Moved \(movable.count) tasks to Backlog"), undoing: step)
         return succeeded
     }
 
@@ -3213,13 +3213,13 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         settlePendingCompletionAcknowledgements()
         let movable = ids.filter { store.record(withID: $0)?.listedStatus == .backlog }
         guard !movable.isEmpty else { return .applied }
-        let succeeded = recordingToastStep {
+        let (succeeded, step) = recordingToastStep {
             movable.count == 1 ? library.updateTask(movable[0], status: .todo) : library.updateTasks(movable, status: .todo)
         }
         guard succeeded.isApplied else { return succeeded }
         selection.subtract(movable)
         pruneInvisibleSelection(on: tab)
-        showToast(movable.count == 1 ? String(localized: "Moved to Now") : String(localized: "Moved \(movable.count) tasks to Now"))
+        showToast(movable.count == 1 ? String(localized: "Moved to Now") : String(localized: "Moved \(movable.count) tasks to Now"), undoing: step)
         return succeeded
     }
 
@@ -3236,11 +3236,11 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     func restoreToNow(_ ids: [UUID]) -> CommandOutcome {
         settlePendingCompletionAcknowledgements()
         guard !ids.isEmpty else { return .applied }
-        let outcome = recordingToastStep { library.restoreToNow(ids) }
+        let (outcome, step) = recordingToastStep { library.restoreToNow(ids) }
         guard outcome.isApplied else { return outcome }
         selection.subtract(ids)
         if tab == .done {
-            showToast(ids.count == 1 ? String(localized: "Restored to Now") : String(localized: "Restored \(ids.count) tasks to Now"))
+            showToast(ids.count == 1 ? String(localized: "Restored to Now") : String(localized: "Restored \(ids.count) tasks to Now"), undoing: step)
         }
         doneLogNeedsRead = true
         loadDoneLogIfNeeded()
@@ -3260,7 +3260,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         guard !live.isEmpty else { return .failed(.taskGone) }
         let title = live.count == 1 ? store.listedRecord(withID: live[0])?.title : nil
         let archived = reachesDoneLog(live)
-        let outcome = recordingToastStep { archived ? library.deleteListedTasks(live) : library.deleteTasks(live) }
+        let (outcome, step) = recordingToastStep { archived ? library.deleteListedTasks(live) : library.deleteTasks(live) }
         guard outcome.isApplied else { return outcome }
         AtticSounds.play(.trashed)
         if archived || tab == .done { reloadDoneLogAfterEdit() }
@@ -3272,11 +3272,11 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         // Orchestrator decision 2026-10-23: deletion includes each task's writing.
         let withWriting = live.filter(noteOwners.contains).count
         if let title {
-            showToast(String(localized: "“\(title)” deleted"))
+            showToast(String(localized: "“\(title)” deleted"), undoing: step)
         } else if withWriting > 0 {
-            showToast(String(localized: "\(live.count) tasks deleted, \(withWriting) with writing"))
+            showToast(String(localized: "\(live.count) tasks deleted, \(withWriting) with writing"), undoing: step)
         } else {
-            showToast(String(localized: "\(live.count) tasks deleted"))
+            showToast(String(localized: "\(live.count) tasks deleted"), undoing: step)
         }
         return outcome
     }
@@ -3602,7 +3602,8 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         let files = composerFilesForSave()
         var saving = draft
         saving.attachments = files.references
-        guard let task = recordingToastStep({ library.createTasks([saving]) })?.first else { return nil }
+        let (createdTasks, step) = recordingToastStep { library.createTasks([saving]) }
+        guard let task = createdTasks?.first else { return nil }
         composerFilesSaved(files, on: task.title)
         addBarState.clearDraft()
         keepInView(task.id, on: tab)
@@ -3616,10 +3617,10 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         addedRequest = ScrollRequest(id: task.id)
         // A requested reveal can be blocked by another unsaved edit. Only
         // suppress the out-of-view feedback once the task is actually shown.
-        if tab == .done, !revealed { showToast(String(localized: "Added to Now")) }
+        if tab == .done, !revealed { showToast(String(localized: "Added to Now"), undoing: step) }
         // Added where the view or a Find hides it (item 6): say so.
         else if !revealed, narrows(tab), !rows(for: tab).contains(where: { $0.id == task.id }) {
-            showToast(String(localized: "Added · hidden by this view"))
+            showToast(String(localized: "Added · hidden by this view"), undoing: step)
         }
         return task.id
     }
@@ -3649,7 +3650,8 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         let files = composerFilesForSave()
         var saving = drafts
         if !saving.isEmpty { saving[0].attachments = files.references }
-        guard let created = recordingToastStep({ library.createTasks(saving) }) else {
+        let (createdTasks, step) = recordingToastStep { library.createTasks(saving) }
+        guard let created = createdTasks else {
             failedSave = .paste
             lastPasteAsOne = asOne
             return
@@ -3667,7 +3669,7 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         let message = created.count == 1
             ? (tab == .done ? String(localized: "Added to Now") : String(localized: "Added 1 task"))
             : (tab == .done ? String(localized: "Added \(created.count) tasks to Now") : String(localized: "Added \(created.count) tasks"))
-        if tab == .done { showToast(message) }
+        if tab == .done { showToast(message, undoing: step) }
         AccessibilityNotification.Announcement(message).post()
     }
 
@@ -3773,11 +3775,12 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
     /// only that step: a newer change (a task added, a title edited, an
     /// agent's edit) takes the toast away, and its button never reaches
     /// past the step it names.
-    func showToast(_ message: String) {
-        // The step the command just recorded; a command that recorded none
-        // has nothing to offer.
-        guard let step = toastStep else { return }
-        toastStep = nil
+    /// `step` is the one the command recorded (`recordingToastStep`); a
+    /// command that recorded none has nothing to offer. It is passed, never
+    /// kept: a step left by a command that showed no toast (an add on Now)
+    /// can't be named by a later one.
+    func showToast(_ message: String, undoing step: UUID?) {
+        guard let step else { return }
         postedToastStep = step
         postedToastID = toasts.show(message, performing: { [weak self] in
             guard let self else { return .applied }
@@ -3797,15 +3800,11 @@ final class TasksPageModel: ObservableObject, StoredListInputOwner {
         return library.undo.undoStepID(in: .tasks) == postedToastStep
     }
 
-    /// Runs a command whose toast may offer Undo, and keeps the step it
-    /// recorded in the Tasks history for `showToast`.
-    private func recordingToastStep<T>(_ command: () -> T) -> T {
-        let (value, step) = library.undo.recordingStep(in: .tasks, command)
-        toastStep = step
-        return value
+    /// Runs a command whose toast may offer Undo: its value, and the step
+    /// it recorded in the Tasks history, for `showToast(_:undoing:)`.
+    func recordingToastStep<T>(_ command: () -> T) -> (value: T, step: UUID?) {
+        library.undo.recordingStep(in: .tasks, command)
     }
-
-    private var toastStep: UUID?
 
     /// A change after the toast's step (or an undo of it) makes the toast
     /// stale: it goes.

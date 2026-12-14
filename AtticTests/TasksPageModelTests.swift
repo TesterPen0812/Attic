@@ -1568,4 +1568,55 @@ final class ToastUndoExactStepTests: XCTestCase {
         XCTAssertEqual(calls.r, 0)
         XCTAssertEqual(controller.undoRoute.undoCount(in: .notesLibrary), 1)
     }
+
+    /// Guard for the family: every Tasks command whose toast offers Undo
+    /// names the step that command recorded. An add first leaves its own
+    /// step (and no toast); each route's toast then undoes that route's
+    /// change and nothing older. On 9a8a172b seven routes (date, day drop,
+    /// tag, duplicate, subtask move, standalone, subtask delete) posted no
+    /// toast, or one naming the add's step.
+    func testEveryUndoToastNamesTheStepItsCommandRecorded() throws {
+        start()
+        let a = try add("Alpha")
+        let kid = try XCTUnwrap(store.create(title: "Kid", parentID: a)).id
+        let b = try add("Beta")
+        let day = DueDay(rawValue: "2026-09-01")!
+
+        func pressUndo(_ route: String, line: UInt = #line) {
+            XCTAssertEqual(toasts.current?.actionTitle, "Undo", "\(route) offers Undo", line: line)
+            XCTAssertTrue(toasts.performAction().isApplied, "\(route)'s Undo applies", line: line)
+            XCTAssertNotNil(store.record(withID: b), "\(route)'s Undo leaves the older add alone", line: line)
+        }
+
+        XCTAssertTrue(model.setDueDay(day, for: [b]).isApplied)
+        pressUndo("date")
+        XCTAssertNil(store.record(withID: b)?.dueDay)
+
+        let drop = TasksDayDrop(key: "", change: .day(day), index: 0, before: nil, after: nil, lineY: 0)
+        XCTAssertTrue(model.moveToDay(b, drop).isApplied)
+        pressUndo("day drop")
+        XCTAssertNil(store.record(withID: b)?.dueDay)
+
+        XCTAssertTrue(model.toggleTag("home", for: [b]).isApplied)
+        pressUndo("tag")
+        XCTAssertEqual(store.record(withID: b)?.tags, [])
+
+        let count = store.tasks.count
+        XCTAssertTrue(model.duplicate([b]).isApplied)
+        XCTAssertEqual(store.tasks.count, count + 1)
+        pressUndo("duplicate")
+        XCTAssertEqual(store.tasks.count, count)
+
+        XCTAssertTrue(model.moveSubtask(kid, toTask: b).isApplied)
+        pressUndo("subtask move")
+        XCTAssertEqual(store.record(withID: kid)?.parentID, a)
+
+        XCTAssertTrue(model.makeStandalone(kid).isApplied)
+        pressUndo("standalone")
+        XCTAssertEqual(store.record(withID: kid)?.parentID, a)
+
+        XCTAssertTrue(model.deleteSubtask(kid).isApplied)
+        pressUndo("subtask delete")
+        XCTAssertEqual(store.record(withID: kid)?.parentID, a)
+    }
 }

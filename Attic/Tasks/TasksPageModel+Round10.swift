@@ -57,7 +57,8 @@ extension TasksPageModel {
         settlePendingCompletionAcknowledgements()
         let sources = ids.compactMap { store.listedRecord(withID: $0) }
         guard !sources.isEmpty else { return .failed(.taskGone) }
-        guard let copies = library.duplicateTasks(sources.map(\.id)) else {
+        let (duplicated, step) = recordingToastStep { library.duplicateTasks(sources.map(\.id)) }
+        guard let copies = duplicated else {
             return library.lastFailure.map { CommandOutcome.failed($0) } ?? .failed(.taskGone)
         }
         let hasFiles = sources.contains { !$0.attachments.isEmpty }
@@ -71,7 +72,7 @@ extension TasksPageModel {
             addedRequest = ScrollRequest(id: first.id)
         }
         let message = copies.count == 1 ? String(localized: "Duplicated") : String(localized: "Duplicated \(copies.count) tasks")
-        showToast(hasFiles ? String(localized: "\(message) · files stay with the original") : message)
+        showToast(hasFiles ? String(localized: "\(message) · files stay with the original") : message, undoing: step)
         return .applied
     }
 
@@ -141,10 +142,10 @@ extension TasksPageModel {
         settlePendingCompletionAcknowledgements()
         guard let task = store.record(withID: id), task.parentID != nil else { return .failed(.taskGone) }
         let title = task.title
-        let outcome = library.deleteTasks([id])
+        let (outcome, step) = recordingToastStep { library.deleteTasks([id]) }
         guard outcome.isApplied else { return outcome }
         if renamingSubtaskID == id { cancelSubtaskRename() }
-        showToast(String(localized: "Deleted “\(title)”"))
+        showToast(String(localized: "Deleted “\(title)”"), undoing: step)
         return outcome
     }
 
