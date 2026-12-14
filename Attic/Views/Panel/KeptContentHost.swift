@@ -580,20 +580,26 @@ extension NSView {
 
 /// Where hidden pages wait: one window for each window their pages come
 /// from (the panel, a pulled-out page's panel), made at the first park and
-/// never ordered in. It has no window-server window (`windowNumber` stays
+/// never ordered in. The window it serves owns it (an associated object),
+/// so it and every page parked in it go when that window goes: a parked
+/// page never outlives its panel. It has no window-server window (`windowNumber` stays
 /// at or below 0), so it is in no capture, Mission Control, window cycling
 /// or Window menu, takes no event, and never becomes key or main.
 ///
-/// It keeps the screen (so the scale), color space and appearance of the
-/// window it serves, and follows them while pages wait in it: a panel moved
-/// to a display of another scale, or a light or dark change, reaches a
-/// parked page while it waits, not in the first frame of its return.
+/// It keeps the frame, color space and appearance of the window it serves
+/// and follows them while pages wait in it, so a light or dark change
+/// reaches a parked page while it waits. Never ordered in, it has no screen
+/// of its own: its scale is AppKit's default for a window on no screen, and
+/// a page back from it takes the panel's scale when it returns.
 @MainActor
 final class KeptPageParkingWindow: NSWindow {
     private(set) weak var served: NSWindow?
     private var observers: [NSObjectProtocol] = []
     private var appearanceObservation: NSKeyValueObservation?
-    private static var windows: [ObjectIdentifier: KeptPageParkingWindow] = [:]
+    private static var ownerKey: UInt8 = 0
+    #if DEBUG
+    private static let live = NSHashTable<KeptPageParkingWindow>.weakObjects()
+    #endif
 
     private init(serving window: NSWindow) {
         served = window
@@ -610,9 +616,6 @@ final class KeptPageParkingWindow: NSWindow {
                 MainActor.assumeIsolated { self?.follow() }
             })
         }
-        observers.append(center.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.servedWindowCloses() }
-        })
         appearanceObservation = window.observe(\.appearance) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.follow() }
         }
@@ -621,17 +624,23 @@ final class KeptPageParkingWindow: NSWindow {
     /// The berth `container` waits in, in the parking window serving
     /// `window`, its appearance kept as `slot`'s.
     static func berth(serving window: NSWindow, for container: NSView, from slot: NSView) -> KeptPageBerth {
-        windows = windows.filter { $0.value.served != nil || $0.value.isOccupied }
-        let key = ObjectIdentifier(window)
-        let parking = windows[key] ?? KeptPageParkingWindow(serving: window)
-        windows[key] = parking
+        let parking: KeptPageParkingWindow
+        if let existing = objc_getAssociatedObject(window, &ownerKey) as? KeptPageParkingWindow {
+            parking = existing
+        } else {
+            parking = KeptPageParkingWindow(serving: window)
+            objc_setAssociatedObject(window, &ownerKey, parking, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            #if DEBUG
+            live.add(parking)
+            #endif
+        }
         parking.follow()
         let berth = KeptPageBerth(size: container.frame.size, appearanceOf: slot)
         parking.contentView?.addSubview(berth)
         return berth
     }
 
-    /// Takes the served window's screen (its frame), color space and appearance.
+    /// Takes the served window's frame, color space and appearance.
     func follow() {
         guard let served else { return }
         if frame != served.frame { setFrame(served.frame, display: false) }
@@ -639,19 +648,13 @@ final class KeptPageParkingWindow: NSWindow {
         if appearance?.name != served.appearance?.name { appearance = served.appearance }
     }
 
-    private var isOccupied: Bool { !(contentView?.subviews.isEmpty ?? true) }
-
-    private func servedWindowCloses() {
-        guard !isOccupied, let served else { return }
-        Self.windows[ObjectIdentifier(served)] = nil
+    deinit {
         observers.forEach(NotificationCenter.default.removeObserver)
-        observers = []
-        appearanceObservation = nil
     }
 
     #if DEBUG
     /// Every parking window alive, for the tests.
-    static var allForTesting: [KeptPageParkingWindow] { Array(windows.values) }
+    static var allForTesting: [KeptPageParkingWindow] { live.allObjects }
     #endif
 
     override var canBecomeKey: Bool { false }

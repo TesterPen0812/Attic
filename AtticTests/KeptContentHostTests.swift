@@ -975,9 +975,10 @@ extension KeptContentHostTests {
     /// (so no capture, Mission Control or window cycling sees it), even
     /// when asked to order in; it never becomes key or main; it is in no
     /// Window menu and not among the app's accessibility windows. It keeps
-    /// the served window's screen, scale and color space, and follows a
+    /// the served window's frame, scale and color space, and follows a
     /// change of them and of its appearance (the window's or the app's)
-    /// while a page waits in it.
+    /// while a page waits in it. (Both windows here are on no screen; a
+    /// move between displays of unlike scale is not covered.)
     func testPWTheParkingWindowIsNeverShownAndKeepsTheServedWindowsBackingAndAppearance() throws {
         let screen = try XCTUnwrap(NSScreen.main, "harness: a screen")
         let served = NSWindow(contentRect: CGRect(x: screen.frame.midX, y: screen.frame.midY, width: 300, height: 200),
@@ -1012,20 +1013,17 @@ extension KeptContentHostTests {
         XCTAssertFalse(axWindows.contains { ($0 as AnyObject) === parking }, "not among the app's accessibility windows")
 
         print("PW backing served scale=\(served.backingScaleFactor) space=\(served.colorSpace?.localizedName ?? "nil") screen=\(served.screen.map { NSStringFromRect($0.frame) } ?? "nil") | parking scale=\(parking.backingScaleFactor) space=\(parking.colorSpace?.localizedName ?? "nil") screen=\(parking.screen.map { NSStringFromRect($0.frame) } ?? "nil") | main scale=\(screen.backingScaleFactor)")
-        XCTAssertTrue(parking.screen === served.screen, "on the served window's screen")
         XCTAssertEqual(parking.backingScaleFactor, served.backingScaleFactor, "the served window's scale")
         XCTAssertEqual(parking.colorSpace, served.colorSpace, "the served window's color space")
         XCTAssertEqual(container.window?.backingScaleFactor, served.backingScaleFactor, "the parked view has the served window's scale")
 
-        // The served window takes another color space, and moves (to another screen where there is one).
+        // The served window takes another color space, and moves.
         served.colorSpace = served.colorSpace == .sRGB ? .displayP3 : .sRGB
         NotificationCenter.default.post(name: NSWindow.didChangeBackingPropertiesNotification, object: served)
         XCTAssertEqual(parking.colorSpace, served.colorSpace, "follows a color space change")
-        let target = NSScreen.screens.first { $0 !== served.screen } ?? screen
-        served.setFrameOrigin(CGPoint(x: target.frame.midX - 40, y: target.frame.midY - 40))
+        served.setFrameOrigin(CGPoint(x: screen.frame.midX - 40, y: screen.frame.midY - 40))
         NotificationCenter.default.post(name: NSWindow.didChangeScreenNotification, object: served)
         XCTAssertEqual(parking.frame, served.frame, "follows a move")
-        XCTAssertTrue(parking.screen === served.screen, "follows a move to another screen")
         XCTAssertEqual(parking.backingScaleFactor, served.backingScaleFactor, "keeps the scale after a move")
 
         // Light and dark: the window's own appearance, then the app's.
@@ -1042,5 +1040,35 @@ extension KeptContentHostTests {
         NSApp.appearance = NSAppearance(named: flip)
         waitForTestOperation("the slot takes the app's appearance") { name(slot) == flip }
         XCTAssertEqual(name(container), flip, "a parked view follows the app's appearance change")
+    }
+
+    /// A parked page does not outlive the window it was parked from: the
+    /// parking window lives as long as the window it serves, so when that
+    /// window goes (a pulled-out page's panel, a test's panel), the parking
+    /// window and every page parked in it go too. Pages kept alive past
+    /// their panel go on running their graphs with nobody showing them.
+    func testPWAParkedPageGoesWithTheWindowItWasParkedFrom() throws {
+        weak var weakServed: NSWindow?
+        weak var weakParking: NSWindow?
+        weak var weakContainer: NSView?
+        autoreleasepool {
+            let served = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.borderless],
+                                  backing: .buffered, defer: true)
+            served.isReleasedWhenClosed = false
+            let slot = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+            served.contentView = slot
+            let container = NSView(frame: slot.bounds)
+            slot.addSubview(container)
+            let berth = KeptPageParkingWindow.berth(serving: served, for: container, from: slot)
+            berth.addSubview(container)
+            weakServed = served
+            weakParking = container.window
+            weakContainer = container
+            XCTAssertTrue(container.window is KeptPageParkingWindow, "harness: the container is parked")
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertNil(weakServed, "harness: the served window is gone")
+        XCTAssertNil(weakParking, "the parking window goes with the window it serves")
+        XCTAssertNil(weakContainer, "a page parked from a window that is gone does not live on")
     }
 }
