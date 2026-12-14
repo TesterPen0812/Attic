@@ -174,3 +174,25 @@ struct RemovedTaskAttachment: Codable, Equatable, Sendable {
     let reference: TaskImageReference
     let removedAt: Date
 }
+
+#if DEBUG
+extension TaskItem {
+    /// Test seam (content-scale guards): every persisted key path, taken from the schema so a new
+    /// property is never missed, each with its own value type. Never used to read a value.
+    @MainActor static let observedKeyPathsForTesting: [any TaskItemObservedPath] = schemaMetadata.compactMap { meta in
+        Mirror(reflecting: meta).children.compactMap { $0.value as? any TaskItemObservedPath }.first
+    }
+    /// Test seam: tells every observer of this instance, on every persisted key path, that it
+    /// changed, while changing nothing. A body or tracking scope that read this object runs again.
+    @MainActor func pokeObserversForTesting() {
+        for path in Self.observedKeyPathsForTesting { path.pokeObservers(of: self) }
+    }
+}
+/// Test seam: a key path of `TaskItem` that can tell the observers of its own property.
+protocol TaskItemObservedPath {
+    @MainActor func pokeObservers(of model: TaskItem)
+}
+extension KeyPath: TaskItemObservedPath where Root == TaskItem {
+    @MainActor func pokeObservers(of model: TaskItem) { model.withMutation(keyPath: self) {} }
+}
+#endif

@@ -135,6 +135,29 @@ final class NoteStore: ObservableObject {
     @Published private(set) var notes: [NoteItem] = [] {
         didSet { presentationIndex = nil; presentationByID = nil; tagInventory = nil }
     }
+    /// One value record per presented note (`NoteRecord`), brought up to date before `revision`
+    /// moves: per changed id after a plain commit, in one pass after a reload. Views and page
+    /// models read these, never the `NoteItem`s, so no view body holds a model object. A plain
+    /// stored property: the revision is what publishes.
+    private(set) var records: [UUID: NoteRecord] = [:] {
+        didSet { orderedRecordsCache = nil }
+    }
+    private var orderedRecordsCache: [NoteRecord]?
+    #if os(macOS)
+    /// The shown file rows of each note as values, in presentation order.
+    private(set) var attachmentNamesByNoteID: [UUID: [NoteAttachmentName]] = [:]
+    #endif
+    #if DEBUG
+    /// How many whole passes over the presented notes built records (one per reload).
+    private(set) var recordPassCount = 0
+    /// How many records were rebuilt one at a time (a plain commit's changed ids).
+    private(set) var recordPerIDBuildCount = 0
+    /// Test seam: when on, every publish compares the records with the presented rows and keeps
+    /// what differs here (design/content-scale-cause.md, risk "a record older than its object").
+    static var checksRecordsAtPublish = false
+    private(set) var recordCheckFailures: [String] = []
+    func resetRecordCheckFailures() { recordCheckFailures = [] }
+    #endif
     /// Wired by AtticLibrary to the shared tag inventory. No store scans on save.
     var tagInventoryWillSave: (ModelContext) -> Void = { _ in }
     var tagInventoryDidSave: () -> Void = {}
@@ -171,9 +194,9 @@ final class NoteStore: ObservableObject {
         if let counts = sharedTagCounts?() { return counts }
         if let inventory = tagInventory { return inventory.counts }
         var counts: [String: Int] = [:], rows: [UUID: String] = [:]
-        for note in notes {
-            let raw = note.tagsRaw
-            rows[note.id] = raw
+        for record in records.values {
+            let raw = record.tagsRaw
+            rows[record.id] = raw
             for tag in AtticTag.decode(raw) { counts[tag, default: 0] += 1 }
             tagInventoryNoteReadCount += 1
         }
@@ -668,9 +691,14 @@ final class NoteStore: ObservableObject {
         } catch {
             context.rollback(); lastErrorMessage = error.localizedDescription; return false
         }
+        var index = presentationByID
         notes.removeAll { $0.id == noteID }
+        index?[noteID] = nil
+        presentationByID = index
+        records[noteID] = nil
 #if os(macOS)
         attachmentsByNoteID[noteID] = nil
+        attachmentNamesByNoteID[noteID] = nil
 #endif
         guard save() else { return false }
         WorkspaceItemLifecycle.didCommit(in: container)
@@ -1085,6 +1113,7 @@ final class NoteStore: ObservableObject {
         for noteID in attachmentsByNoteID.keys {
             attachmentsByNoteID[noteID]?.removeAll { $0.id == attachment.id }
         }
+        rebuildAttachmentNames()
         guard save(retaining: retainedEdits) else { return false }
         attachmentFailures[attachment.id] = nil
         attachmentRetryVersions[attachment.id] = nil
@@ -1412,6 +1441,134 @@ final class NoteStore: ObservableObject {
         currentPresentationIndex().ordered
     }
 
+    /// The presented notes as records, in the library's order (`orderedNotes()`'s: last edit
+    /// first, ties by id). Sorted once per change of the records; reads no model object.
+    func orderedRecords() -> [NoteRecord] {
+        if let orderedRecordsCache { return orderedRecordsCache }
+        let ordered = records.values.sorted { lhs, rhs in
+            if lhs.updatedAt != rhs.updatedAt {
+                return lhs.updatedAt > rhs.updatedAt
+            }
+            return lhs.id.uuidString > rhs.id.uuidString
+        }
+        orderedRecordsCache = ordered
+        return ordered
+    }
+
+    /// The presented note's record: the deduplicated presentation value, as `note(withID:)` is the
+    /// presentation row.
+    func record(withID id: UUID) -> NoteRecord? { records[id] }
+
+    /// Reads a presented note's stored document (bytes, plain text and their identity) without
+    /// registering the caller with Observation. The one way code above the store reaches a note's
+    /// large fields; every small field comes from `record(withID:)`.
+    func withStoredDocument<T>(forID id: UUID, _ read: (StoredNoteDocument) -> T) -> T? {
+        guard let note = note(withID: id) else { return nil }
+        return read(StoredNoteDocument(note))
+    }
+
+    #if os(macOS)
+    /// The note's shown file rows as values, in presentation order.
+    func attachmentNames(for noteID: UUID) -> [NoteAttachmentName] {
+        attachmentNamesByNoteID[noteID] ?? []
+    }
+    #endif
+
+    // MARK: Records (kept equal to the presented rows at every publish)
+
+    /// One pass over the presented notes: every record and the by-id index. After a reload.
+    private func rebuildRecords() {
+        var fresh = [UUID: NoteRecord](minimumCapacity: notes.count)
+        var byID = [UUID: NoteItem](minimumCapacity: notes.count)
+        for note in notes {
+            let record = NoteRecord(note)
+            guard fresh[record.id] == nil else { continue }
+            fresh[record.id] = record
+            byID[record.id] = note
+        }
+        records = fresh
+        presentationByID = byID
+        #if DEBUG
+        recordPassCount += 1
+        #endif
+        #if os(macOS)
+        rebuildAttachmentNames()
+        #endif
+    }
+
+    /// The records of the notes a plain commit changed in place, one at a time.
+    private func refreshRecords(for ids: Set<UUID>) {
+        for id in ids {
+            let fresh = note(withID: id).map { NoteRecord($0) }
+            if records[id] != fresh { records[id] = fresh }
+            #if DEBUG
+            recordPerIDBuildCount += 1
+            #endif
+        }
+    }
+
+    #if os(macOS)
+    private func rebuildAttachmentNames() {
+        attachmentNamesByNoteID = attachmentsByNoteID.mapValues { rows in
+            rows.map { NoteAttachmentName(originalFilename: $0.originalFilename, sortIndex: $0.sortIndex) }
+        }
+    }
+    #endif
+
+    /// What a commit did to the presented rows, for the records.
+    private enum RecordRefresh {
+        /// A reload just rebuilt them; it left the publish to the save.
+        case upToDate
+        /// The commit wrote another context, so the presented rows are unchanged, and the reload
+        /// that follows rebuilds the records from the committed rows and publishes them. Nothing here.
+        case reloadFollows
+        /// A plain commit changed these notes in place (and, if said, file rows).
+        case changed(Set<UUID>, attachments: Bool)
+        /// Not known: read every presented row again.
+        case all
+    }
+
+    private func refreshRecords(_ refresh: RecordRefresh) {
+        switch refresh {
+        case .upToDate, .reloadFollows: break
+        case let .changed(ids, attachments):
+            refreshRecords(for: ids)
+            #if os(macOS)
+            if attachments { rebuildAttachmentNames() }
+            #endif
+        case .all: rebuildRecords()
+        }
+    }
+
+    #if DEBUG
+    /// Where the records differ from the presented rows; empty when they agree.
+    func recordMismatches() -> [String] {
+        var found: [String] = []
+        let presented = Dictionary(notes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        if presented.count != records.count { found.append("count: \(records.count) records for \(presented.count) presented notes") }
+        for (id, note) in presented where records[id] != NoteRecord(note) {
+            found.append("note \(id): record \(records[id].map { "\($0)" } ?? "missing") differs from the row")
+        }
+        if orderedRecords().map(\.id) != orderedNotes().map(\.id) { found.append("order differs") }
+        #if os(macOS)
+        let names = attachmentsByNoteID.mapValues { rows in
+            rows.map { NoteAttachmentName(originalFilename: $0.originalFilename, sortIndex: $0.sortIndex) }
+        }
+        if names != attachmentNamesByNoteID { found.append("file-row names differ") }
+        #endif
+        return found
+    }
+    #endif
+
+    /// Every publish of the note list goes through here: the records are already current.
+    private func publishRevision(changedNoteIDs: Set<UUID>?) {
+        #if DEBUG
+        if Self.checksRecordsAtPublish { recordCheckFailures += recordMismatches() }
+        #endif
+        revisionChangedNoteIDs = changedNoteIDs
+        revision &+= 1
+    }
+
     /// Presentation lookup by app-level UUID. `notes` already holds one
     /// visible row per UUID, so this is the deduplicated presentation record —
     /// never a substitute for the replica fetches that mutations use.
@@ -1670,12 +1827,16 @@ final class NoteStore: ObservableObject {
     /// Presents a note row inserted and saved by the note-format store.
     func present(_ note: NoteItem) {
         guard !notes.contains(where: { $0.id == note.id }) else { return }
+        // The by-id index gains the row; it is not built again for one more note.
+        var index = presentationByID
         notes.append(note)
+        index?[note.id] = note
+        presentationByID = index
+        records[note.id] = NoteRecord(note)
         guard note.taskID != nil else { return }
         // A newly inserted plain-text note was not in the published array
         // when its save revision fired. Publish its new owner after present.
-        revisionChangedNoteIDs = [note.id]
-        revision &+= 1
+        publishRevision(changedNoteIDs: [note.id])
     }
 
     /// Every physical row of a live note (throws when none).
@@ -1818,21 +1979,27 @@ final class NoteStore: ObservableObject {
             try Self.persistStoreContext(context, using: persist)
             #endif
             var changedNoteIDs: Set<UUID>?
+            // Unknown until one branch below says what happened to the presented rows.
+            var recordRefresh = RecordRefresh.all
             do {
                 if try WorkspaceLegacyBridge.wasPlainCommit(in: context) {
                     if !changedAttachments { changedNoteIDs = changedNotes }
+                    recordRefresh = .changed(changedNotes, attachments: changedAttachments)
                 } else {
                     // A plain commit whose guard update failed left a spent context: its proofs do not cross, so they
                     // go now, before a reload that can fail (a later document-save reload would otherwise keep them).
                     let plainGuardFailed = WorkspaceLegacyBridge.plainGuardFailed(in: context)
                     if plainGuardFailed { clearVerifiedAttachmentCache() }
-                    try reloadModels(preservingAttachmentProofs: !plainGuardFailed)
+                    // One publish per save: the reload's is left to `registerSuccessfulLocalSave`, after the tag
+                    // inventory has applied the save, so nothing reads the new revision before that.
+                    try reloadModels(preservingAttachmentProofs: !plainGuardFailed, publishing: false)
+                    recordRefresh = .upToDate
                 }
                 lastErrorMessage = nil
             } catch {
                 lastErrorMessage = "Saved, but presentation is still updating: \(error.localizedDescription)"
             }
-            registerSuccessfulLocalSave(changedNoteIDs: changedNoteIDs)
+            registerSuccessfulLocalSave(changedNoteIDs: changedNoteIDs, records: recordRefresh)
             return true
         } catch {
             let saveError = error is WorkspaceLegacyBridge.CommitHeld
@@ -1857,7 +2024,8 @@ final class NoteStore: ObservableObject {
     /// the inventory as it was.
     /// A failed reload also drops every attachment proof: what is installed afterwards is not known to be the context
     /// the proofs were made in.
-    private func reloadModels(preservingAttachmentProofs: Bool = false) throws {
+    /// `publishing: false` is only for a save that publishes right after (`save`'s reload of a spent context).
+    private func reloadModels(preservingAttachmentProofs: Bool = false, publishing: Bool = true) throws {
         do {
             #if DEBUG
             if reloadFailures > 0 { reloadFailures -= 1; throw WorkspaceFoundationError.unknown }
@@ -1865,7 +2033,8 @@ final class NoteStore: ObservableObject {
             #endif
             let refreshedContext = try makeFreshContext()
             let presentation = try presentationSnapshot(in: refreshedContext)
-            installPresentation(presentation, using: refreshedContext, preservingAttachmentProofs: preservingAttachmentProofs)
+            installPresentation(presentation, using: refreshedContext, preservingAttachmentProofs: preservingAttachmentProofs,
+                                publishing: publishing)
         } catch {
             clearVerifiedAttachmentCache()
             tagInventoryNeedsRebuild()
@@ -1873,10 +2042,10 @@ final class NoteStore: ObservableObject {
         }
     }
 
-    private func registerSuccessfulLocalSave(changedNoteIDs: Set<UUID>? = nil) {
+    private func registerSuccessfulLocalSave(changedNoteIDs: Set<UUID>? = nil, records: RecordRefresh = .all) {
         tagInventoryDidSave()
-        revisionChangedNoteIDs = changedNoteIDs
-        revision &+= 1
+        refreshRecords(records)
+        if case .reloadFollows = records {} else { publishRevision(changedNoteIDs: changedNoteIDs) }
         #if !ATTIC_LOCAL_ONLY
         cloudSyncProtection.noteLocalSave()
         reconcileProtectedCloudSyncActivity(for: .exportData)
@@ -1898,7 +2067,8 @@ final class NoteStore: ObservableObject {
     private func installPresentation(
         _ presentation: NotePresentationSnapshot,
         using sourceContext: ModelContext,
-        preservingAttachmentProofs: Bool = false
+        preservingAttachmentProofs: Bool = false,
+        publishing: Bool = true
     ) {
         context = sourceContext
         let sourceID = ObjectIdentifier(sourceContext)
@@ -1922,8 +2092,10 @@ final class NoteStore: ObservableObject {
         let availableIDs = Set(attachmentsByNoteID.values.flatMap { $0.map(\.id) })
         attachmentFailures = attachmentFailures.filter { availableIDs.contains($0.key) }
         attachmentRetryVersions = attachmentRetryVersions.filter { availableIDs.contains($0.key) }
-        revisionChangedNoteIDs = nil
-        revision &+= 1
+        // The records come from these fresh rows in the same step, so a record is never older
+        // than the context presented.
+        rebuildRecords()
+        if publishing { publishRevision(changedNoteIDs: nil) }
         reconcileFileStorage(with: presentation.attachments)
     }
 
@@ -1935,7 +2107,9 @@ final class NoteStore: ObservableObject {
             invalidateTagInventory(in: transactionContext)
             invalidateAttachmentProofs(in: transactionContext)
             try Self.persistStoreContext(transactionContext, using: persist)
-            registerSuccessfulLocalSave()
+            // The reload below (or its fallback) builds the records once, from the committed rows, and
+            // publishes once; when both fail, the exit at the end publishes.
+            registerSuccessfulLocalSave(records: .reloadFollows)
         } catch {
             let saveError = error.localizedDescription
             transactionContext.rollback()
@@ -1970,6 +2144,8 @@ final class NoteStore: ObservableObject {
             } catch {
                 let message = "Attachments were saved, but their presentation is still updating: \(error.localizedDescription)"
                 lastErrorMessage = message
+                // Nothing was installed: the presented rows, and so the records, are the ones from before.
+                publishRevision(changedNoteIDs: nil)
                 return .persistedButRefreshFailed(message)
             }
             let message = "Attachments were saved and the saved version is shown, but a fresh reload failed: \(error.localizedDescription)"
@@ -1983,15 +2159,15 @@ final class NoteStore: ObservableObject {
     }
 
     private func installPresentation(_ fetchedNotes: [NoteItem], using sourceContext: ModelContext,
-                                     preservingAttachmentProofs: Bool = false) {
+                                     preservingAttachmentProofs: Bool = false, publishing: Bool = true) {
         context = sourceContext
         if !preservingAttachmentProofs { clearVerifiedAttachmentCache() }
         documentReplicaCapabilityCache.removeAll()
         itemWritingIDs = Self.itemWritingIDs(from: fetchedNotes)
         notes = visibleUniqueNotes(from: fetchedNotes).filter { $0.deletedAt == nil }
         tagInventoryDidReload(fetchedNotes)
-        revisionChangedNoteIDs = nil
-        revision &+= 1
+        rebuildRecords()
+        if publishing { publishRevision(changedNoteIDs: nil) }
     }
 #endif
 

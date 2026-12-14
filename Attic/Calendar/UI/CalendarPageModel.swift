@@ -515,9 +515,9 @@ final class CalendarPageModel: ObservableObject {
            cachedTasks.today == today, cachedTasks.environment == dateEnvironment {
             return cachedTasks.entries
         }
-        let entries: [CalendarTaskEntry] = store.tasks.compactMap { task -> CalendarTaskEntry? in
+        let entries: [CalendarTaskEntry] = store.shownRecords.compactMap { task -> CalendarTaskEntry? in
             guard task.deletedAt == nil, let due = task.dueDay else { return nil }
-            let subtasks = task.parentID == nil ? store.subtasks(of: task.id) : []
+            let subtasks = task.parentID == nil ? store.subtaskRecords(of: task.id) : []
             var row = TaskRowPresentation.row(for: task, subtasks: subtasks, today: today, calendar: calendar, locale: locale)
             // The design names the day only when the task is overdue: on its
             // own day the tile already says when it is due.

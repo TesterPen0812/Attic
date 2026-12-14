@@ -57,6 +57,8 @@ final class LibraryDeleteRefreshTests: XCTestCase {
     }
 
     /// `revision` publishes of `store` (NoteStore by default) while `body` runs.
+    /// A Notes save that is not a plain commit publishes once, not once for its reload and once more for
+    /// the save (PR 97 round 2, lead's ruling 30 Nov), so the counts below are one lower than before.
     private func revisionPublishes(of store: NoteStore? = nil, _ body: () -> Void) -> Int {
         var count = 0
         let watch = (store ?? notes).$revision.dropFirst().sink { _ in count += 1 }
@@ -191,7 +193,7 @@ final class LibraryDeleteRefreshTests: XCTestCase {
         }
         // The note store's own save publishes twice and, as the commit step
         // misses it, its own refresh once; the library adds no Notes refresh.
-        XCTAssertEqual(published, 3, "the restoring library's Notes refresh once after the save")
+        XCTAssertEqual(published, 2, "the restoring library's Notes refresh once after the save")
         XCTAssertEqual(reloads, 1, "its Tasks, which the commit step misses, reload once")
         XCTAssertNotNil(notes.note(withID: loose))
         XCTAssertNotNil(otherNotes.note(withID: loose))
@@ -254,7 +256,7 @@ final class LibraryDeleteRefreshTests: XCTestCase {
         // stores refresh reloads NoteStore, and the Notes controller, which
         // presents from that store, does not reload it again. The library
         // adds none.
-        XCTAssertEqual(deleted, 3, "a note delete publishes for its own save and its commit step only")
+        XCTAssertEqual(deleted, 2, "a note delete publishes for its own save and its commit step only")
         XCTAssertNil(notes.note(withID: loose))
     }
 
@@ -267,7 +269,7 @@ final class LibraryDeleteRefreshTests: XCTestCase {
         XCTAssertTrue(library.delete(AtticItemRef(.note, loose)))
         XCTAssertTrue(try deletedInAGroup(loose), "the restore below takes the grouped branch")
         let undone = revisionPublishes { XCTAssertTrue(library.undo.undo(in: .note(loose))) }
-        XCTAssertEqual(undone, 3, "Undo of a note delete publishes for its own save and its commit step only")
+        XCTAssertEqual(undone, 2, "Undo of a note delete publishes for its own save and its commit step only")
         XCTAssertNotNil(notes.note(withID: loose), "Undo brought the note back")
         XCTAssertNotNil(controller.store.note(withID: loose), "the Notes controller shows it")
     }
@@ -276,7 +278,7 @@ final class LibraryDeleteRefreshTests: XCTestCase {
         XCTAssertTrue(library.delete(AtticItemRef(.note, loose)))
         XCTAssertTrue(try deletedInAGroup(loose))
         let restored = revisionPublishes { XCTAssertTrue(controller.restoreDeletedNote(noteID: loose, reopen: false)) }
-        XCTAssertEqual(restored, 3, "the toast's Undo publishes for its own save and its commit step only")
+        XCTAssertEqual(restored, 2, "the toast's Undo publishes for its own save and its commit step only")
         XCTAssertNotNil(notes.note(withID: loose))
     }
 
@@ -295,7 +297,7 @@ final class LibraryDeleteRefreshTests: XCTestCase {
         let restored = revisionPublishes(of: otherNotes) {
             XCTAssertNotNil(otherNotes.restoreDeletedNote(noteID: loose)?.group, "a grouped restore")
         }
-        XCTAssertEqual(restored, 3, "the controller's publish is the restore's one refresh")
+        XCTAssertEqual(restored, 2, "the controller's publish is the restore's one refresh")
         XCTAssertNotNil(otherNotes.note(withID: loose))
         await otherNotes.waitForAttachmentReconciliation()
     }
@@ -319,7 +321,7 @@ final class LibraryDeleteRefreshTests: XCTestCase {
                 XCTAssertNotNil(notes.restoreDeletedNote(noteID: loose)?.group, "a grouped restore")
             }
         }
-        XCTAssertEqual(restored, 3, "a store the commit step misses publishes for its save and its own refresh")
+        XCTAssertEqual(restored, 2, "a store the commit step misses publishes for its save and its own refresh")
         XCTAssertEqual(reachedOther, 1, "the commit step refreshes the lifecycle's store once")
         XCTAssertNotNil(notes.note(withID: loose), "the restoring store lists the note again")
         XCTAssertNotNil(otherNotes.note(withID: loose))
@@ -478,7 +480,7 @@ final class LibraryDeleteRefreshTests: XCTestCase {
         let other = try await handLifecycleToAnotherLibrary()
         notes.resetFullNoteReloadCount()
         let published = revisionPublishes { XCTAssertTrue(library.delete(AtticItemRef(.note, loose))) }
-        XCTAssertEqual(published, 3, "the save publishes twice and the library's refresh once")
+        XCTAssertEqual(published, 2, "the save publishes once and the library's refresh once")
         XCTAssertEqual(notes.fullNoteReloadCount, 2, "the save's read and the library's")
         XCTAssertNil(notes.note(withID: loose))
         XCTAssertNil(other.notes.note(withID: loose))

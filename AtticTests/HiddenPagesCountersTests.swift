@@ -56,6 +56,15 @@ final class HiddenPagesCountersTests: XCTestCase {
     /// notes stay the small seed's.
     private static var ownerScaleSeed = false
     private static let ownerScaleOpen = 446
+    /// The content-scale guards' seed (CS1, CS2): about this many notes in all, a fifth of them
+    /// owned by a task, tagged, pinned and dated across the library's groups, a few with a file
+    /// row. Synthetic. 0 keeps the small seed.
+    private static var notesScale = 0
+    /// The content-scale guards for Tasks (design/content-scale-cause.md): this many more tasks
+    /// across Now, Backlog, today's done rows and the Done log, with tags, due days, subtasks and,
+    /// for every eighth, a legacy task note with no readable document. Synthetic. 0 keeps the
+    /// small seed.
+    private static var tasksScale = 0
     private static let scrollRows = 60
     private static let scrollSteps = 30
     private static let menuTag = "errand"
@@ -65,6 +74,9 @@ final class HiddenPagesCountersTests: XCTestCase {
         var owners: [UUID] = []       // open tasks that each own a note
         var ownedNotes: [UUID] = []
         var freeNotes: [UUID] = []
+        var parents: [UUID] = []      // open tasks with subtasks (the tasks-scale seed)
+        var legacyOwners: [UUID] = [] // open tasks whose note has no readable document
+        var logged: [UUID] = []       // tasks in the Done log
     }
 
     private final class LibraryBox { weak var model: NotesLibraryModel? }
@@ -119,7 +131,8 @@ final class HiddenPagesCountersTests: XCTestCase {
     /// Column order of every printed line.
     private static let columns = [
         "shell", "panelLayouts", "keptLayouts", "route.tasks", "route.notes", "route.calendar",
-        "NotesPageHost", "NotesEditorPage", "NotesLibraryView",
+        "NotesPageHost", "NotesEditorPage", "NotesLibraryView", "NotesLibraryRows",
+        "TasksPage", "TasksListBody", "TasksCells", "TasksDonePage", "TaskNotePage",
         "CalendarPageHost", "CalendarPage", "CalendarDayView", "dayTimeline",
         "DrawPageHost", "CanvasPageHost", "PanelCanvasNoticeAwareHost",
         "clear.notesPage", "clear.notesLeaf", "clear.calendarGrid", "clear.calendarDay", "clear.unnamed",
@@ -172,6 +185,81 @@ final class HiddenPagesCountersTests: XCTestCase {
         }
         for index in 0..<2 {
             seed.owners.append(insert("Task with a note \(index + 1)", tags: ["work"], index: 6 + index))
+        }
+        if Self.notesScale > 0 {
+            // A fifth of the notes belong to a task (made through the store in `seedNotes`); the
+            // rest are plain rows written here, before any store reads the table.
+            let owned = Self.notesScale / 5
+            for index in 0..<max(0, owned - 2) {
+                seed.owners.append(insert("Scale task with a note \(index + 1)", tags: ["work", "tag\(index % 9)"], index: 600 + index))
+            }
+            let day: TimeInterval = 86_400
+            for index in 0..<max(0, Self.notesScale - owned - 2) {
+                // Today, this week and earlier, so every date group has rows.
+                let edited = now.addingTimeInterval(-Double(index % 3) * 4 * day - Double(index) * 37)
+                let note = NoteItem(title: "Scale note \(index + 1) with the long title a real note carries",
+                                    body: "First line of note \(index + 1).\n- a list item\n- another one\nA closing line.",
+                                    createdAt: edited, updatedAt: edited)
+                note.tags = index % 4 == 0 ? [] : ["tag\(index % 9)", "tag\((index + 3) % 9)"]
+                if index % 40 == 0 { note.pinnedAt = edited }
+                // Most rows carry a revision token; a few are legacy rows without one.
+                note.revisionID = index % 10 == 0 ? nil : UUID()
+                context.insert(note)
+                if index % 20 == 0 {
+                    let bytes = Data("file \(index)".utf8)
+                    context.insert(NoteAttachment(noteID: note.id, originalFilename: "file-\(index).txt",
+                                                  byteCount: Int64(bytes.count), sortIndex: 0,
+                                                  contentDigest: "seed-\(index)", payload: bytes))
+                }
+            }
+        }
+        if Self.notesScale > 0 || Self.tasksScale > 0 {
+            // Legacy task notes with no readable document (plain text from older builds): their
+            // library rows and commands must read no task either.
+            for index in 0..<(Self.tasksScale > 0 ? max(2, Self.tasksScale / 8) : 6) {
+                let owner = insert("Task with a legacy note \(index + 1)", tags: ["work", "tag\(index % 9)"], index: 2_000 + index)
+                let note = NoteItem(title: "Task with a legacy note \(index + 1)", body: "Legacy text \(index + 1), kept as plain text.",
+                                    createdAt: now, updatedAt: now.addingTimeInterval(Double(-index * 41)))
+                note.taskID = owner
+                // Bytes this build cannot read as a document, and no revision token.
+                note.content = Data("not a document \(index)".utf8)
+                note.contentFormat = NoteDocument.currentFormat + 1
+                note.revisionID = nil
+                context.insert(note)
+                seed.legacyOwners.append(owner)
+            }
+        }
+        if Self.tasksScale > 0 {
+            let calendar = CalendarMonthMath.calendar()
+            let tail = " and the long tail of words a tracker row carries about its pull request and its review"
+            let priorities: [TaskPriority] = [.none, .none, .medium, .none, .high]
+            for index in 0..<Self.tasksScale {
+                let status: TaskStatus = index % 25 == 0 ? .inProgress : index % 6 == 5 ? .backlog
+                    : index % 40 == 7 || index % 40 == 22 ? .done : .todo
+                let logged = status == .done && index % 40 == 22
+                let finished = logged ? now.addingTimeInterval(-Double(1 + index % 5) * 86_400) : now.addingTimeInterval(-Double(index))
+                let item = TaskItem(title: "Scale task \(index + 1)" + (index.isMultiple(of: 2) ? tail : ""),
+                                    status: status, priority: priorities[index % priorities.count],
+                                    createdAt: now.addingTimeInterval(Double(-(3_000 + index) * 60)),
+                                    completedAt: status == .done ? finished : nil,
+                                    manualOrder: 1_000_000 + Int64(3_000 + index) * 1_024, parentID: nil)
+                if index % 4 != 3 { item.tags = ["tag\(index % 9)", "tag\((index + 3) % 9)"] }
+                if index % 3 == 0, let date = calendar.date(byAdding: .day, value: (index / 3) % 9 - 2, to: now) {
+                    item.dueDay = DueDay(date: date, calendar: calendar)
+                }
+                if logged { item.doneLoggedAt = finished; seed.logged.append(item.id) }
+                item.listOrderVersion = TaskItem.currentListOrderVersion
+                context.insert(item)
+                guard index % 10 == 1, status == .todo else { continue }
+                seed.parents.append(item.id)
+                for child in 0..<2 {
+                    let sub = TaskItem(title: "Subtask \(child + 1) of scale task \(index + 1)", status: child == 0 ? .todo : .done,
+                                       priority: .none, createdAt: now.addingTimeInterval(Double(-(3_000 + index) * 60 + child)),
+                                       completedAt: child == 0 ? nil : now, manualOrder: Int64(child + 1) * 1_024, parentID: item.id)
+                    sub.listOrderVersion = TaskItem.currentListOrderVersion
+                    context.insert(sub)
+                }
+            }
         }
         // C9 only: a Now list long enough to scroll, and today's agenda day
         // with a row on it, so the hidden Calendar draws its now line.
@@ -369,6 +457,12 @@ final class HiddenPagesCountersTests: XCTestCase {
             "NotesPageHost": NotesPageHost.bodyEvaluations,
             "NotesEditorPage": NotesEditorPage.bodyEvaluations,
             "NotesLibraryView": NotesLibraryView.bodyEvaluations,
+            "NotesLibraryRows": NotesLibraryView.rowBodyEvaluations,
+            "TasksPage": TasksPageRenderProbe.bodyRuns,
+            "TasksListBody": TasksPageRenderProbe.listBodyRuns,
+            "TasksCells": TasksCellBodyCounts.evaluations.values.reduce(0, +),
+            "TasksDonePage": TasksPageRenderProbe.doneBodyRuns,
+            "TaskNotePage": TaskNoteRouteHostCounts.pageBodyEvaluations,
             "CalendarPageHost": CalendarPageHost.bodyEvaluations,
             "CalendarPage": CalendarPage.bodyEvaluations,
             "CalendarDayView": CalendarDayView.bodyEvaluations,
@@ -3010,5 +3104,438 @@ extension HiddenPagesCountersTests {
             XCTAssertEqual(first?.boardSize.height ?? -1, board?.bounds.height ?? -2, accuracy: 0.5,
                            "DR3: in its first frame shown, Draw was told another board height")
         }
+    }
+
+    // MARK: - Content scale: the Notes page reads no model object (design/content-scale-cause.md)
+
+    private final class Told: @unchecked Sendable { var value = false }
+
+    /// The Notes page's counted bodies: the host, the page, the library and its rows and cards.
+    private static let notesBodies = ["NotesPageHost", "NotesEditorPage", "NotesLibraryView", "NotesLibraryRows"]
+
+    /// Every model object the two stores present now.
+    private struct PresentedModels {
+        var notes: [NoteItem] = []
+        var attachments: [NoteAttachment] = []
+        var tasks: [TaskItem] = []
+        var count: Int { notes.count + attachments.count + tasks.count }
+        mutating func add(_ other: PresentedModels) {
+            notes += other.notes; attachments += other.attachments; tasks += other.tasks
+        }
+    }
+
+    private func presentedModels(_ rig: Rig) -> PresentedModels {
+        PresentedModels(notes: rig.notes.notes, attachments: rig.notes.attachmentsByNoteID.values.flatMap { $0 },
+                        tasks: rig.tasks.tasks)
+    }
+
+    /// A change that changes nothing, told to every observer of every object on every persisted
+    /// key path.
+    private func pokeNotes(_ models: PresentedModels) {
+        for note in models.notes { note.pokeObserversForTesting() }
+        for attachment in models.attachments { attachment.pokeObserversForTesting() }
+    }
+
+    private func pokeTasks(_ models: PresentedModels) {
+        for task in models.tasks { task.pokeObserversForTesting() }
+    }
+
+    private func assertNoNotesBody(_ counts: [String: Int], _ label: String, file: StaticString = #filePath, line: UInt = #line) {
+        for body in Self.notesBodies {
+            XCTAssertEqual(counts[body, default: 0], 0,
+                           "\(label): \(body) ran after a change that changed nothing; a Notes body read a model object",
+                           file: file, line: line)
+        }
+    }
+
+    /// The Notes page, in the real panel shell, hidden behind Tasks and shown: a no-op change to
+    /// every presented note, file row and task runs no Notes body, and after 1 and after 50 full
+    /// reloads neither does a no-op change to every object the stores dropped. Today the library
+    /// and the page read every note in their bodies, so each of these runs them.
+    private func contentScaleHostedGuard(notes scale: Int) throws {
+        Self.notesScale = scale
+        defer { Self.notesScale = 0 }
+        try withRig { rig in
+            let paths = (NoteItem.observedKeyPathsForTesting.count, NoteAttachment.observedKeyPathsForTesting.count,
+                         TaskItem.observedKeyPathsForTesting.count)
+            XCTAssertGreaterThan(paths.0, 15, "harness: the schema names the note's persisted key paths")
+            XCTAssertGreaterThan(paths.1, 8, "harness: the schema names the file row's persisted key paths")
+            XCTAssertGreaterThan(paths.2, 15, "harness: the schema names the task's persisted key paths")
+            let start = presentedModels(rig)
+            print("CS1 n=\(scale) seed notes=\(start.notes.count) attachments=\(start.attachments.count) tasks=\(start.tasks.count) "
+                  + "owned=\(start.notes.filter { $0.taskID != nil }.count) paths=\(paths)")
+            XCTAssertGreaterThanOrEqual(start.notes.count, scale, "harness: the seed holds the notes")
+            XCTAssertFalse(start.attachments.isEmpty, "harness: the seed holds file rows")
+
+            for shown in [false, true] {
+                if shown { show(.notes, rig) }
+                XCTAssertTrue(rig.draft.pages.isLibraryPresented, "harness: Notes rests on its library")
+                let state = "CS1 n=\(scale) shown=\(shown)"
+
+                // Presented objects.
+                let presented = presentedModels(rig)
+                let notePoke = measure(rig, "\(state) poke-presented-notes") { pokeNotes(presented) }
+                assertNoNotesBody(notePoke, "\(state), presented notes and file rows")
+                XCTAssertEqual(notePoke["shell", default: 0], 0, "\(state): the shell ran after a no-op change to the notes")
+                let taskPoke = measure(rig, "\(state) poke-presented-tasks") { pokeTasks(presented) }
+                assertNoNotesBody(taskPoke, "\(state), presented tasks")
+
+                // Dropped objects, after reload 1 and after reload 50. Each reload is followed by
+                // frames, so a body that reads objects reads each generation.
+                var dropped = PresentedModels()
+                let before = snapshot(rig)
+                for reload in 1...50 {
+                    dropped.add(presentedModels(rig))
+                    XCTAssertTrue(rig.notes.refresh(), "harness: reload \(reload) of the notes")
+                    rig.tasks.refresh()
+                    pump(rig.content, rig.panel, seconds: 0.05)
+                    guard reload == 1 || reload == 50 else { continue }
+                    let noteDrop = measure(rig, "\(state) poke-dropped-notes-after-reload-\(reload) objects=\(dropped.count)") {
+                        pokeNotes(dropped)
+                    }
+                    assertNoNotesBody(noteDrop, "\(state), dropped notes and file rows after reload \(reload)")
+                    XCTAssertEqual(noteDrop["shell", default: 0], 0,
+                                   "\(state): the shell ran after a no-op change to dropped notes (reload \(reload))")
+                    let taskDrop = measure(rig, "\(state) poke-dropped-tasks-after-reload-\(reload)") { pokeTasks(dropped) }
+                    assertNoNotesBody(taskDrop, "\(state), dropped tasks after reload \(reload)")
+                }
+                let reloads = Self.diff(snapshot(rig), before)
+                print("HIDDEN_COUNTS \(state) fifty-reloads " + Self.line(reloads))
+                XCTAssertGreaterThan(reloads["NotesEditorPage", default: 0] + reloads["NotesLibraryView", default: 0], 0,
+                                     "harness: Notes bodies ran between the reloads, so the dropped-object legs mean something")
+            }
+        }
+    }
+
+    func testCS1ANoOpChangeToEveryPresentedAndDroppedObjectRunsNoNotesBodyAt83Notes() throws {
+        try contentScaleHostedGuard(notes: 83)
+    }
+
+    func testCS1ANoOpChangeToEveryPresentedAndDroppedObjectRunsNoNotesBodyAt450Notes() throws {
+        try contentScaleHostedGuard(notes: 450)
+    }
+
+    /// The calls the Notes bodies make into the page model (the groups, each row's details, the
+    /// tags, the board, a row's commands), run under `withObservationTracking`: the scope is never
+    /// told of a change to a note, a file row or a task, and the calls fetch nothing and read no
+    /// `ModelContext`. Today the scope reads every note, so the first no-op change tells it.
+    private func contentScaleCallsGuard(notes scale: Int) throws {
+        Self.notesScale = scale
+        defer { Self.notesScale = 0 }
+        try withRig { rig in
+            show(.notes, rig)
+            let library = rig.notesLibrary
+            // A reload first: the calls run against a revision no body call has prepared.
+            XCTAssertTrue(rig.notes.refresh(), "harness: the notes reloaded")
+            rig.tasks.refresh()
+            let told = Told()
+            var auxiliaryFetches = 0
+            rig.notes.auxiliaryFetchWillRead = { _ in auxiliaryFetches += 1 }
+            let metadataFetches = library.taskMetadataFetchCount
+            let contextReads = TaskNoteConversion.writingContextReadCount
+            let read: (rows: Int, owned: Int, commands: Int) = withObservationTracking {
+                let groups = library.groups(store: rig.notes, drafts: rig.draft.pages.failedDrafts, prepareSummaries: false)
+                var rows = 0, owned = 0, commands = 0
+                for group in groups {
+                    for row in group.rows {
+                        let details = library.libraryRow(row, store: rig.notes)
+                        rows += 1
+                        if details.row.taskState != nil { owned += 1 }
+                        commands += NotesEditorPage.libraryRowCommands(
+                            row.id, noteStore: rig.notes, controller: rig.draft.pages, taskStore: rig.tasks, picked: .none,
+                            hue: { _ in nil }, filter: { _ in }, open: { _ in }, delete: { _ in }).count
+                    }
+                }
+                _ = library.recentTags(store: rig.notes)
+                _ = library.tagTabs(store: rig.notes, limit: 6)
+                _ = library.boardColumns(groups, store: rig.notes)
+                return (rows, owned, commands)
+            } onChange: { told.value = true }
+            rig.notes.auxiliaryFetchWillRead = nil
+            let fetched = (auxiliary: auxiliaryFetches, metadata: library.taskMetadataFetchCount - metadataFetches,
+                           contexts: TaskNoteConversion.writingContextReadCount - contextReads)
+            XCTAssertGreaterThanOrEqual(read.rows, scale * 3 / 4, "harness: the calls built the library's rows")
+            XCTAssertGreaterThan(read.owned, 0, "harness: some rows are items in Tasks")
+            XCTAssertGreaterThan(read.commands, 0, "harness: the rows have commands")
+
+            let presented = presentedModels(rig)
+            pokeNotes(presented)
+            let toldByNotes = told.value
+            pokeTasks(presented)
+            let toldByTasks = told.value && !toldByNotes
+            print("CS2 n=\(scale) rows=\(read.rows) owned=\(read.owned) commands=\(read.commands) fetched=\(fetched) "
+                  + "toldByNotes=\(toldByNotes) toldByTasks=\(toldByTasks)")
+            XCTAssertFalse(toldByNotes, "CS2 n=\(scale): the calls a Notes body makes read a note or a file row")
+            XCTAssertFalse(toldByTasks, "CS2 n=\(scale): the calls a Notes body makes read a task")
+            XCTAssertEqual(fetched.auxiliary, 0, "CS2 n=\(scale): the calls a Notes body makes fetched from the note store")
+            XCTAssertEqual(fetched.metadata, 0, "CS2 n=\(scale): the calls a Notes body makes fetched the owner tasks")
+            XCTAssertEqual(fetched.contexts, 0, "CS2 n=\(scale): the calls a Notes body makes read a ModelContext for the writing check")
+        }
+    }
+
+    func testCS2TheCallsANotesBodyMakesAreNeverToldOfAChangeAndFetchNothingAt83Notes() throws {
+        try contentScaleCallsGuard(notes: 83)
+    }
+
+    func testCS2TheCallsANotesBodyMakesAreNeverToldOfAChangeAndFetchNothingAt450Notes() throws {
+        try contentScaleCallsGuard(notes: 450)
+    }
+
+    // MARK: - Content scale: Tasks, the item page and Calendar read no model object
+
+    /// The bodies of the Tasks page, a task's page and Calendar that are counted, and the shell.
+    private static let taskSideBodies = ["shell", "TasksPage", "TasksListBody", "TasksCells", "TasksDonePage", "TaskNotePage",
+                                         "route.tasks", "CalendarPageHost", "CalendarPage", "CalendarDayView"]
+
+    private func assertNoTaskSideBody(_ counts: [String: Int], _ label: String, file: StaticString = #filePath, line: UInt = #line) {
+        for body in Self.taskSideBodies {
+            XCTAssertEqual(counts[body, default: 0], 0,
+                           "\(label): \(body) ran after a change that changed nothing; a body read a model object",
+                           file: file, line: line)
+        }
+    }
+
+    /// A no-op change told to every observer of every presented (or given) task, note and file row.
+    private func pokeAll(_ models: PresentedModels) {
+        pokeTasks(models)
+        pokeNotes(models)
+    }
+
+    /// The Tasks page in the real panel shell, with each list input changed in turn (expansion,
+    /// "Completed today", Find, a tag pick, a folded day, Backlog, Done), then a task's page open
+    /// over it, then Calendar shown: a no-op change to every presented task, note and file row
+    /// runs no counted body, and after 1 and after 50 full reloads neither does a no-op change to
+    /// every object the stores dropped. Today `TasksPage.body` reads every listed task for its
+    /// tag bar, so each of these runs it.
+    private func contentScaleTasksHostedGuard(tasks scale: Int) throws {
+        Self.tasksScale = scale
+        TasksCellBodyCounts.reset()
+        TasksCellBodyCounts.records = true
+        defer {
+            Self.tasksScale = 0
+            TasksCellBodyCounts.records = false
+            TasksCellBodyCounts.reset()
+        }
+        try withRig { rig in
+            let page = rig.page
+            let start = presentedModels(rig)
+            print("CS3 n=\(scale) seed tasks=\(start.tasks.count) notes=\(start.notes.count) parents=\(rig.seed.parents.count) "
+                  + "legacy=\(rig.seed.legacyOwners.count) logged=\(rig.seed.logged.count) paths=\(TaskItem.observedKeyPathsForTesting.count)")
+            XCTAssertGreaterThanOrEqual(start.tasks.count, scale * 3 / 4, "harness: the seed holds the tasks")
+            XCTAssertFalse(rig.seed.parents.isEmpty, "harness: the seed holds tasks with subtasks")
+            XCTAssertFalse(rig.seed.legacyOwners.isEmpty, "harness: the seed holds legacy task notes")
+            XCTAssertFalse(rig.seed.logged.isEmpty, "harness: the seed holds Done log tasks")
+            XCTAssertEqual(rig.state.selectedSection, .tasks, "harness: Tasks is shown")
+
+            @MainActor func leg(_ name: String, _ change: () -> Void = {}) {
+                change()
+                pump(rig.content, rig.panel, seconds: 0.3)
+                let state = "CS3 n=\(scale) \(name)"
+                let presented = presentedModels(rig)
+                let counts = measure(rig, "\(state) poke-presented objects=\(presented.count)") { pokeAll(presented) }
+                assertNoTaskSideBody(counts, "\(state), presented tasks, notes and file rows")
+            }
+
+            // Each list input, changed in turn.
+            leg("now")
+            leg("expanded") { page.toggleExpanded(rig.seed.parents[0]) }
+            leg("completed-today") { page.toggleCompletedToday() }
+            leg("find") { page.setSearchQuery("Scale task 1", for: .now) }
+            leg("tag") {
+                page.setSearchQuery("", for: .now)
+                page.setTagPicks(TagPicks.none.toggling("tag1"))
+            }
+            leg("backlog") {
+                page.setTagPicks(.none)
+                page.select(tab: .backlog)
+            }
+            leg("done") { page.select(tab: .done) }
+            leg("done-folded") {
+                if let day = page.doneDays().first { page.toggleGroup(day.key, on: .done) }
+            }
+            leg("done-find") { page.setSearchQuery("Scale", for: .done) }
+            page.setSearchQuery("", for: .done)
+            page.select(tab: .now)
+            pump(rig.content, rig.panel, seconds: 0.3)
+
+            // Dropped objects, after reload 1 and after reload 50. Each reload is followed by
+            // frames, so a body that reads objects reads each generation.
+            var dropped = PresentedModels()
+            let before = snapshot(rig)
+            for reload in 1...50 {
+                dropped.add(presentedModels(rig))
+                rig.tasks.refresh()
+                XCTAssertTrue(rig.notes.refresh(), "harness: reload \(reload) of the notes")
+                pump(rig.content, rig.panel, seconds: 0.05)
+                guard reload == 1 || reload == 50 else { continue }
+                let state = "CS3 n=\(scale) reload-\(reload)"
+                let counts = measure(rig, "\(state) poke-dropped objects=\(dropped.count)") { pokeAll(dropped) }
+                assertNoTaskSideBody(counts, "\(state), the objects the stores dropped")
+                let presented = presentedModels(rig)
+                let live = measure(rig, "\(state) poke-presented objects=\(presented.count)") { pokeAll(presented) }
+                assertNoTaskSideBody(live, "\(state), presented tasks, notes and file rows")
+            }
+            let reloads = Self.diff(snapshot(rig), before)
+            print("HIDDEN_COUNTS CS3 n=\(scale) fifty-reloads " + Self.line(reloads))
+
+            // A task's page over Tasks: an item with a note, then one with subtasks.
+            for (name, id) in [("with-note", rig.seed.owners[0]), ("family", rig.seed.parents[0])] {
+                rig.state.openTaskNote(id, from: .tasks)
+                waitForTestOperation("the task's page opened (\(name))") {
+                    frame(rig)
+                    return rig.draft.pages.taskNotePresenter?.taskID == id
+                }
+                pump(rig.content, rig.panel, seconds: 0.6)
+                let pageRuns = TaskNoteRouteHostCounts.pageBodyEvaluations
+                XCTAssertGreaterThan(pageRuns, 0, "harness: the task's page drew (\(name))")
+                leg("item-page-\(name)")
+                TaskNoteRouteHost<EmptyView>.closeRoute(id, uiState: rig.state, controller: rig.draft.pages)
+                waitForTestOperation("the task's page closed (\(name))") {
+                    frame(rig)
+                    return rig.state.openTaskNoteID == nil
+                }
+                pump(rig.content, rig.panel, seconds: 0.3)
+            }
+
+            // Calendar shown, with the agenda's task rows.
+            show(.calendar, rig)
+            leg("calendar")
+            rig.tasks.refresh()
+            pump(rig.content, rig.panel, seconds: 0.3)
+            leg("calendar-after-reload")
+        }
+    }
+
+    func testCS3ANoOpChangeToEveryPresentedAndDroppedObjectRunsNoTaskSideBodyAt83Tasks() throws {
+        try contentScaleTasksHostedGuard(tasks: 83)
+    }
+
+    func testCS3ANoOpChangeToEveryPresentedAndDroppedObjectRunsNoTaskSideBodyAt450Tasks() throws {
+        try contentScaleTasksHostedGuard(tasks: 450)
+    }
+
+    /// The calls the Tasks bodies make into the page model (each tab's list, the tag bar, the Done
+    /// days, Find's counts, a listed task by id) and Calendar's rebuild, run under
+    /// `withObservationTracking` with the list inputs changed inside the scope, so every list is
+    /// built there: the scope is never told of a change to a task, and the calls fetch nothing.
+    /// Today the tag bar and each list build read every listed task.
+    private func contentScaleTasksCallsGuard(tasks scale: Int) throws {
+        Self.tasksScale = scale
+        defer { Self.tasksScale = 0 }
+        try withRig { rig in
+            let page = rig.page
+            let calendar = rig.calendarModel
+            // A reload first: the calls run against a revision no body call has prepared.
+            rig.tasks.refresh()
+            XCTAssertTrue(rig.notes.refresh(), "harness: the notes reloaded")
+            rig.tasks.resetDoneLookupCounts()
+            let logged = rig.seed.logged
+            let told = Told()
+            let read: (rows: Int, chips: Int, days: Int, listed: Int) = withObservationTracking {
+                var rows = 0, listed = 0
+                page.toggleExpanded(rig.seed.parents[0])
+                page.toggleCompletedToday()
+                for tab in [TasksTab.now, .backlog] {
+                    page.setSearchQuery("Scale", for: tab)
+                    let list = page.listSnapshot(for: tab)
+                    rows += list.rows.count
+                    _ = page.listSkeleton(for: tab)
+                    _ = page.pageToken(tab)
+                    _ = page.listSearchCount(for: tab)
+                    _ = page.searchMatchesElsewhere(from: tab)
+                    _ = page.filterHiddenCount(for: tab)
+                    page.setSearchQuery("", for: tab)
+                    rows += page.rows(for: tab).count
+                }
+                page.setTagPicks(TagPicks.none.toggling("tag1"))
+                rows += page.rows(for: .now).count
+                _ = page.filterHiddenCount(for: .done)
+                page.setTagPicks(.none)
+                let chips = page.tagChips().count
+                let days = page.doneDays().reduce(0) { $0 + $1.total }
+                for id in rig.seed.parents.prefix(3) + rig.seed.legacyOwners.prefix(3) + logged.prefix(3)
+                where page.listedTask(id)?.title.isEmpty == false {
+                    listed += 1
+                }
+                calendar.rebuild()
+                return (rows, chips, days, listed)
+            } onChange: { told.value = true }
+            let fetched = (individual: rig.tasks.doneIndividualLookupFetches, batch: rig.tasks.doneBatchLookupFetches)
+            XCTAssertGreaterThanOrEqual(read.rows, scale / 2, "harness: the calls built the lists' rows")
+            XCTAssertGreaterThan(read.chips, 0, "harness: the tag bar has chips")
+            XCTAssertGreaterThan(read.days, 0, "harness: Done has rows")
+            XCTAssertEqual(read.listed, min(3, rig.seed.parents.count) + min(3, rig.seed.legacyOwners.count) + min(3, logged.count),
+                           "harness: listed and Done log tasks were found by id")
+            XCTAssertFalse(logged.isEmpty, "harness: the seed holds Done log tasks")
+
+            let presented = presentedModels(rig)
+            pokeTasks(presented)
+            let toldByTasks = told.value
+            pokeNotes(presented)
+            let toldByNotes = told.value && !toldByTasks
+            print("CS4 n=\(scale) rows=\(read.rows) chips=\(read.chips) doneRows=\(read.days) listed=\(read.listed) "
+                  + "fetched=\(fetched) toldByTasks=\(toldByTasks) toldByNotes=\(toldByNotes)")
+            XCTAssertFalse(toldByTasks, "CS4 n=\(scale): the calls a Tasks or Calendar body makes read a task")
+            XCTAssertFalse(toldByNotes, "CS4 n=\(scale): the calls a Tasks or Calendar body makes read a note")
+            XCTAssertEqual(fetched.individual, 0, "CS4 n=\(scale): finding a Done log task by id fetched it")
+            XCTAssertEqual(fetched.batch, 0, "CS4 n=\(scale): the calls a Tasks body makes fetched Done log tasks")
+        }
+    }
+
+    func testCS4TheCallsATaskSideBodyMakesAreNeverToldOfAChangeAndFetchNothingAt83Tasks() throws {
+        try contentScaleTasksCallsGuard(tasks: 83)
+    }
+
+    func testCS4TheCallsATaskSideBodyMakesAreNeverToldOfAChangeAndFetchNothingAt450Tasks() throws {
+        try contentScaleTasksCallsGuard(tasks: 450)
+    }
+
+    /// A full reload that changed nothing rebuilds no row: every row value is kept, because the
+    /// task's values are equal. Today every object is a new one after a reload, so every listed
+    /// row is rebuilt. The control: a reload after one task changed outside the store rebuilds
+    /// that task's row only, and the row shows the change.
+    private func contentScaleNoChangeReloadGuard(tasks scale: Int) throws {
+        Self.tasksScale = scale
+        defer { Self.tasksScale = 0 }
+        try withRig { rig in
+            let page = rig.page
+            page.toggleCompletedToday()
+            @MainActor func readLists() -> Int {
+                pump(rig.content, rig.panel, seconds: 0.2)
+                return page.rows(for: .now).count + page.rows(for: .backlog).count + page.doneDays().reduce(0) { $0 + $1.rows.count }
+            }
+            let rows = readLists()
+            XCTAssertGreaterThanOrEqual(rows, scale * 3 / 4, "harness: the lists hold the rows")
+
+            page.resetRowProjectionBuildCount()
+            rig.tasks.refresh()
+            XCTAssertEqual(readLists(), rows, "harness: the same rows after the reload")
+            let unchanged = page.rowProjectionBuildCount
+            XCTAssertEqual(unchanged, 0, "CS5 n=\(scale): a reload that changed nothing rebuilt \(unchanged) of \(rows) rows")
+
+            // The control: one task renamed outside the store, then a reload.
+            let target = try XCTUnwrap(page.rows(for: .now).first { !rig.seed.parents.contains($0.id) }?.id)
+            let outside = ModelContext(rig.container)
+            let stored = try XCTUnwrap(outside.fetch(FetchDescriptor<TaskItem>(predicate: #Predicate { $0.id == target })).first)
+            stored.title = "Renamed outside the store"
+            stored.updatedAt = Date()
+            try outside.save()
+            page.resetRowProjectionBuildCount()
+            rig.tasks.refresh()
+            XCTAssertEqual(readLists(), rows, "harness: the same rows after the outside change")
+            let changed = page.rowProjectionBuildCount
+            print("CS5 n=\(scale) rows=\(rows) rebuiltAfterNoChange=\(unchanged) rebuiltAfterOneChange=\(changed)")
+            XCTAssertEqual(page.rows(for: .now).first { $0.id == target }?.model.title, "Renamed outside the store",
+                           "CS5 n=\(scale): the row does not show a change made outside the store")
+            XCTAssertEqual(changed, 1, "CS5 n=\(scale): a reload after one task changed rebuilt \(changed) rows, not that task's one")
+        }
+    }
+
+    func testCS5AReloadThatChangedNothingRebuildsNoRowAt83Tasks() throws {
+        try contentScaleNoChangeReloadGuard(tasks: 83)
+    }
+
+    func testCS5AReloadThatChangedNothingRebuildsNoRowAt450Tasks() throws {
+        try contentScaleNoChangeReloadGuard(tasks: 450)
     }
 }
