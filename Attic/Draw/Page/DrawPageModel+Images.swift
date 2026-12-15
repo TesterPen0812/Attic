@@ -170,46 +170,20 @@ extension DrawPageModel {
     }
 }
 
-/// The picture a ⌘C or ⌘X promises other apps (AUDIT-V-02): a PNG of the
-/// copied objects on the board colour, or of one image's own pixels. It is
-/// drawn off the main thread as soon as it is promised: clipboard managers
-/// ask on every copy, and drawing it when asked would stall the main thread
-/// (123 ms median for a 405-object board, opt=1). An app that asks before it
-/// is ready waits for that drawing, never a second one.
-final class DrawPicturePromise: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable {
-    private let ready = NSCondition()
-    private var drawn = false
-    private var png: Data?
+/// What a ⌘C or ⌘X picture is drawn from: the copied objects on the board
+/// colour, or one image's own pixels.
+enum DrawPictureSource: Sendable {
+    case objects([DrawObject], dark: Bool)
+    case original(Data)
+}
 
-    init(objects: [DrawObject], dark: Bool, original: Data?) {
-        super.init()
-        Task.detached(priority: .userInitiated) { [self] in
-            let png = original.map(DrawImageActions.png(of:)) ?? DrawExport.render(objects, format: .png, dark: dark)
-            #if DEBUG
-            Self.drawnForTesting?(Thread.isMainThread)
-            #endif
-            ready.lock()
-            self.png = png
-            drawn = true
-            ready.broadcast()
-            ready.unlock()
-        }
-    }
-
-    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
-        guard type == .png else { return }
-        ready.lock()
-        while !drawn { ready.wait() }
-        let png = png
-        ready.unlock()
-        if let png { item.setData(png, forType: .png) }
-    }
-
-    #if DEBUG
-    /// Tests only: called once a picture is drawn, with whether it was
-    /// drawn on the main thread. Nil in production.
-    nonisolated(unsafe) static var drawnForTesting: ((Bool) -> Void)?
-    #endif
+/// A copy's picture waiting to be drawn, with the clipboard state it was
+/// made for.
+private struct DrawPictureRequest {
+    var source: DrawPictureSource
+    var pasteboard: NSPasteboard
+    var changeCount: Int
+    var generation: UInt64
 }
 
 /// Where an import lands: its canvas and that canvas's view at the drop.
@@ -250,11 +224,24 @@ final class DrawImageActions: DrawImageSeam {
     /// The latest file or pasteboard write, for tests to wait on.
     private(set) var lastTask: Task<Void, Never>?
     private var copyGeneration: UInt64 = 0
-    /// The latest ⌘C or ⌘X picture, kept until the next one replaces it.
-    private var picturePromise: DrawPicturePromise?
+    /// The ⌘C or ⌘X picture being drawn, and the newest one waiting its turn.
+    private var pictureDrawing: Task<Void, Never>?
+    private var nextPicture: DrawPictureRequest?
+    private var pictureGeneration: UInt64 = 0
     var copyRenderer: @MainActor ([DrawObject], Bool) async -> Data? = { objects, dark in
-        await Task.detached(priority: .userInitiated) { DrawExport.render(objects, format: .png, dark: dark) }.value
+        await Task.detached(priority: .userInitiated) {
+            let png = DrawExport.render(objects, format: .png, dark: dark)
+            #if DEBUG
+            DrawImageActions.pictureDrawnForTesting?(Thread.isMainThread)
+            #endif
+            return png
+        }.value
     }
+    #if DEBUG
+    /// Tests only: called once a picture is drawn, with whether it was
+    /// drawn on the main thread. Nil in production.
+    nonisolated(unsafe) static var pictureDrawnForTesting: ((Bool) -> Void)?
+    #endif
 
     init(model: DrawPageModel?) { self.model = model }
 
@@ -312,24 +299,68 @@ final class DrawImageActions: DrawImageSeam {
         copy(objects)
     }
 
-    /// ⌘C and ⌘X (AUDIT-V-02): Draw's own objects go on `item` as before;
-    /// a picture of them joins them, so other apps paste an image and Draw
-    /// still pastes objects. It is the picture Copy as Image makes (one
-    /// image: its original bytes, plus a PNG when it isn't one), promised
-    /// now and drawn only when an app asks for it. A newer copy, or another
-    /// app's, replaces the item and with it the promise.
-    func promisePicture(of objects: [DrawObject], on item: NSPasteboardItem) {
-        guard !objects.isEmpty else { return }
-        var original: Data?
+    /// ⌘C and ⌘X (AUDIT-V-02), before the write: Draw's own objects are on
+    /// `item`; one image's original bytes join them. Returns what the
+    /// picture for other apps is drawn from, nil when none is needed (one
+    /// PNG image is its own picture). Nothing is promised, so no reader
+    /// ever waits on a drawing.
+    func pictureSource(of objects: [DrawObject], on item: NSPasteboardItem) -> DrawPictureSource? {
+        guard !objects.isEmpty else { return nil }
         if objects.count == 1, case .image(let image) = objects[0].content {
             let type = NSPasteboard.PasteboardType(image.contentType)
             item.setData(image.original, forType: type)
-            guard type != .png else { return }
-            original = image.original
+            return type == .png ? nil : .original(image.original)
         }
-        let promise = DrawPicturePromise(objects: objects, dark: Self.isDark, original: original)
-        item.setDataProvider(promise, forTypes: [.png])
-        picturePromise = promise
+        return .objects(objects, dark: Self.isDark)
+    }
+
+    /// After the write: the picture Copy as Image makes is drawn off the
+    /// main thread, then joins the clipboard only while it is still this
+    /// copy's (an app reading sooner gets Draw's objects alone). One
+    /// drawing runs at a time; a newer copy takes the one waiting place, so
+    /// a copy overtaken while it waits is never drawn and an overtaken
+    /// drawing's picture is dropped.
+    func drawPicture(_ source: DrawPictureSource, on pasteboard: NSPasteboard) {
+        pictureGeneration &+= 1
+        nextPicture = DrawPictureRequest(source: source, pasteboard: pasteboard,
+                                         changeCount: pasteboard.changeCount, generation: pictureGeneration)
+        if pictureDrawing == nil {
+            pictureDrawing = Task { @MainActor [weak self] in await self?.drawPictures() }
+        }
+        lastTask = pictureDrawing
+    }
+
+    private func drawPictures() async {
+        while let request = nextPicture {
+            nextPicture = nil
+            guard request.pasteboard.changeCount == request.changeCount else { continue }
+            let png: Data?
+            switch request.source {
+            case .objects(let objects, let dark):
+                png = await copyRenderer(objects, dark)
+            case .original(let original):
+                png = await Task.detached(priority: .userInitiated) { Self.png(of: original) }.value
+            }
+            guard let png, request.generation == pictureGeneration,
+                  request.pasteboard.changeCount == request.changeCount else { continue }
+            Self.add(png, to: request.pasteboard)
+        }
+        pictureDrawing = nil
+    }
+
+    /// The picture joins the copy as a fresh write of the same item, Draw's
+    /// own type first: that moves the change count, so a clipboard watcher
+    /// reads the copy again with its picture (adding a type in place leaves
+    /// the count where it was).
+    static func add(_ png: Data, to pasteboard: NSPasteboard) {
+        guard let current = pasteboard.pasteboardItems?.first else { return }
+        let item = NSPasteboardItem()
+        for type in current.types {
+            if let data = current.data(forType: type) { item.setData(data, forType: type) }
+        }
+        item.setData(png, forType: .png)
+        pasteboard.clearContents()
+        pasteboard.writeObjects([item])
     }
 
     private func copyOriginal(_ image: DrawImage) {
