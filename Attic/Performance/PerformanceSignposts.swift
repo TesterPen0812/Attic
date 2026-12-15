@@ -728,3 +728,23 @@ final class AtticFrameWatch: NSObject {
         self.state = nil
     }
 }
+
+
+/// SCRATCH (never merge): hidden-list hang diagnostics, on only with ATTIC_HANG_DIAG=1. Lines `HD <t> ...` on stderr.
+enum HangDiag {
+    static let on = ProcessInfo.processInfo.environment["ATTIC_HANG_DIAG"] == "1"
+    static func log(_ text: @autoclosure () -> String) {
+        guard on else { return }
+        FileHandle.standardError.write(Data((String(format: "HD %.4f ", CACurrentMediaTime()) + text() + "\n").utf8))
+    }
+    nonisolated(unsafe) static var lastKeys: [String: [String: String]] = [:]
+    /// The fields of `value` that differ from the last one logged under `name`.
+    static func diff(_ name: String, _ value: Any) -> String {
+        var now: [String: String] = [:]
+        for (i, c) in Mirror(reflecting: value).children.enumerated() {
+            let d = String(describing: c.value); now[c.label ?? "#\(i)"] = d.count > 160 ? "len\(d.count)#\(d.hashValue)" : d
+        }
+        let before = lastKeys[name] ?? [:]; lastKeys[name] = now
+        return now.keys.sorted().filter { before[$0] != now[$0] }.map { "\($0)=\(now[$0]!.prefix(120))" }.joined(separator: " | ")
+    }
+}

@@ -294,7 +294,12 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
             owesLayout = true
             return
         }
+        let hdStart = CACurrentMediaTime()
         AtticOverlayHierarchy.layoutPass { super.layout() }
+        if HangDiag.on, CACurrentMediaTime() - hdStart > 0.1 {
+            HangDiag.log(String(format: "kept-layout ms=%.0f interactive=%@ drawn=%@ page=%@ win=%@ size=%.0fx%.0f", (CACurrentMediaTime() - hdStart) * 1000,
+                                "\(isInteractive)", "\(isDrawn)", String(describing: PanelPageKeyboard.membership(of: self)), String(describing: window.map { type(of: $0) }), bounds.width, bounds.height))
+        }
         if !isDrawn, !bounds.isEmpty { holdsLayout = true }
     }
 

@@ -206,6 +206,7 @@ struct TasksPage: View {
     /// of the height flexes.
 
     var body: some View {
+        let _ = HangDiag.on ? { HangDiag.log("tasks-body shown=\(model.isPageShown)"); Self._printChanges() }() : ()
         #if DEBUG
         let _ = TasksPageRenderProbe.rendered(model.tab)
         let _ = TasksPageRenderProbe.readHeld(model, list: false)
@@ -4105,7 +4106,10 @@ struct TasksListBody<Content: View>: View, Equatable {
     let key: TasksListBodyKey
     @ViewBuilder let content: (TasksListBodyKey) -> Content
 
-    var body: some View { content(key) }
+    var body: some View {
+        let _ = HangDiag.on ? HangDiag.log("list-body tab=\(key.tab) changed: " + HangDiag.diff("list-\(key.tab)", key)) : ()
+        content(key)
+    }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.key == rhs.key }
 }

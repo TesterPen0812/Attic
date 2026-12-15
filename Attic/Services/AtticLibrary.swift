@@ -97,7 +97,7 @@ final class AtticLibrary {
         // Tags come and go through every store and agents: whenever the set
         // in use changes, new tags get their colour (once per change, after
         // the save that changed it).
-        tagColourObservation = tags.inventoryChanges.sink { [weak self] in self?.scheduleTagColourRefresh() }
+        tagColourObservation = tags.inventoryChanges.sink { [weak self] in HangDiag.log("tag-inventory changed"); self?.scheduleTagColourRefresh() }
         scheduleTagColourRefresh()
     }
 

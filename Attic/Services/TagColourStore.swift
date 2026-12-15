@@ -68,7 +68,7 @@ final class TagColourStore: ObservableObject {
         }
         let stored = Self.storedHues(rows)
         let resolved = AtticTagPalette.resolve(inUse: names, stored: stored)
-        if resolved != palette { palette = resolved }
+        if resolved != palette { HangDiag.log("palette refresh \(palette.hues.count)->\(resolved.hues.count)"); palette = resolved }
 
         // Store what was resolved: fill a name's colourless rows, or add a
         // row for a name that has none. A row holding an unknown colour is
@@ -98,7 +98,7 @@ final class TagColourStore: ObservableObject {
         }
         // Publish aliases using the same authoritative rows changed above.
         let final = AtticTagPalette.resolve(inUse: names, stored: Self.storedHues(rows))
-        if final != palette { palette = final }
+        if final != palette { HangDiag.log("palette final \(palette.hues.count)->\(final.hues.count)"); palette = final }
         guard changed else { return true }
         return save(context)
     }
