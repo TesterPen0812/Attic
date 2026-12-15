@@ -23,6 +23,17 @@ private final class CalendarAccessProbe: CalendarEventSource {
     func search(_ text: String, in interval: DateInterval) -> [CalendarEvent] { [] }
 }
 
+/// The page as the panel's current page while `probe.onScreen`, and as a
+/// page being left (still drawn) once it is false.
+private struct CalendarCurrentProbeView<Content: View>: View {
+    @ObservedObject var probe: CalendarVisibilityProbe
+    let content: Content
+
+    var body: some View {
+        content.environment(\.atticPanelPageIsCurrent, probe.onScreen)
+    }
+}
+
 private struct CalendarVisibilityProbeView: View {
     @ObservedObject var probe: CalendarVisibilityProbe
     let model: CalendarPageModel
@@ -285,6 +296,53 @@ final class CalendarPageHostedTests: XCTestCase {
             let first = event("first", on: 30)
             load([base, split, first], "another")
             load([base, first], "an event going")
+        }
+    }
+
+    // MARK: - Leaving with a long agenda (calendar-leave-hang-handover.md)
+
+    /// Today lists every overdue open task. At the owner's size (hundreds)
+    /// the agenda is tens of thousands of points tall; leaving the page must
+    /// settle in a few layout passes, not re-measure it pass after pass
+    /// (Air, 15 Dec: 70 to 120 passes, up to 11 s on the main thread).
+    func testLeavingWithALongAgendaSettlesInAFewLayoutPasses() throws {
+        let current = CalendarVisibilityProbe()
+        current.onScreen = true
+        CalendarPage.contentHeights = []
+        try withPage(events: [], seed: seedOverdueTasks(450), height: 464, current: current) { page in
+            let rows = page.model.snapshot.groups.reduce(0) { $0 + $1.items.count }
+            XCTAssertGreaterThanOrEqual(rows, 450, "today lists every overdue task")
+            page.settle(0.5)
+            let shown = CalendarPage.contentHeights
+            let height = try XCTUnwrap(shown.last)
+            // A row is under 60 pt; the grid and the six other days' tiles
+            // under 2,000. An estimate taken from today is about 7x today.
+            XCTAssertLessThanOrEqual(height, CGFloat(rows) * 60 + 2_000,
+                                     "the content is the agenda's measured height, not an estimate from today: \(shown.suffix(4))")
+            XCTAssertLessThanOrEqual(shown.count, 3, "shown, the content height settles at once: \(shown.prefix(6))")
+
+            CalendarPage.contentHeights = []
+            current.onScreen = false
+            page.settle(1)
+            XCTAssertLessThanOrEqual(CalendarPage.contentHeights.count, 1,
+                                     "leaving settles in a pass, not pass after pass: \(CalendarPage.contentHeights.prefix(6))")
+        }
+    }
+
+    private func seedOverdueTasks(_ count: Int) -> (TaskStore) throws -> Void {
+        { store in
+            let context = ModelContext(store.container)
+            let words = ["Plan", "the", "quarterly", "review", "with", "notes", "and", "a", "longer", "title", "that", "wraps"]
+            for index in 0..<count {
+                let title = (0...(index % 11)).map { words[($0 + index) % words.count] }.joined(separator: " ")
+                let task = TaskItem(id: UUID(), title: "\(index) \(title)", createdAt: self.date(2026, 9, 1))
+                task.listOrderVersion = TaskItem.currentListOrderVersion
+                task.dueDay = self.day(2026, 10, 1 + index % 28)
+                if index % 3 == 0 { task.tags = ["work", "q\(index % 5)"] }
+                context.insert(task)
+            }
+            try context.save()
+            store.refresh()
         }
     }
 
@@ -1183,6 +1241,7 @@ final class CalendarPageHostedTests: XCTestCase {
                           taskActions: ((TaskStore) -> CalendarTaskRowActions)? = nil, keyWindow: Bool = false,
                           height: CGFloat = 900, makeWriter: (() throws -> CalendarEventWriter)? = nil,
                           resumeDefaults: UserDefaults? = nil, chrome: PanelSharedChrome? = nil,
+                          current: CalendarVisibilityProbe? = nil,
                           _ body: (MountedPage) throws -> Void) throws {
         let store = try makeTestStore()
         try seed(store)
@@ -1207,7 +1266,7 @@ final class CalendarPageHostedTests: XCTestCase {
             : NSWindow(contentRect: CGRect(origin: CGPoint(x: -4_000, y: -4_000), size: size),
                        styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: AnyView(page))
+        let host = NSHostingView(rootView: current.map { AnyView(CalendarCurrentProbeView(probe: $0, content: page)) } ?? AnyView(page))
         window.contentView = host
         window.orderFront(nil)
         if keyWindow { window.makeKey() }

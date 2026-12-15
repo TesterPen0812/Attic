@@ -81,6 +81,8 @@ struct CalendarPage: View {
     /// Test seam: how many times the scroll content (grid and agenda) was
     /// described. A width step must describe it again for nothing.
     static var scrollerBuilds = 0
+    /// Test seam: each scroll content height the scroller reported, in order.
+    static var contentHeights: [CGFloat] = []
     #endif
 
     var body: some View {
@@ -216,6 +218,9 @@ struct CalendarPage: View {
         .scrollPosition($scrollPosition)
         .onScrollGeometryChange(for: ScrollFlags.self) { geometry in
             let offset = geometry.contentOffset.y + geometry.contentInsets.top
+            #if DEBUG && ATTIC_UNIT_TEST_HOST
+            if Self.contentHeights.last != geometry.contentSize.height { Self.contentHeights.append(geometry.contentSize.height) }
+            #endif
             lastOffset.y = offset
             return ScrollFlags(pinned: CalendarMonthMath.isPinned(offset: offset, pinnedIndex: pinnedIndex, was: flags.pinned),
                                weekView: weekOnly
