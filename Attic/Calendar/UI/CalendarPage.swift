@@ -244,9 +244,19 @@ struct CalendarPage: View {
     /// The grid's row count as drawn: 1 with only the week.
     private var gridWeekCount: Int { gridWeeks(model.snapshot).weeks.count }
 
+    /// A plain stack, not a lazy one: the agenda is a week of days, and
+    /// today alone holds every overdue task, so one item can be thousands
+    /// of points tall beside days of one tile. A lazy stack sized inside
+    /// the scroller's stack estimates the days it has not measured from
+    /// the ones it has, and corrected that estimate a few points per layout
+    /// pass: at 446 tasks, up to 120 passes and 11 s on the main thread when
+    /// the page was left (Air, 15 Dec, design/calendar-leave-hang-handover.md).
+    /// Today was never lazy (its rows are one item), so the plain stack
+    /// builds only the other days' tiles more, and its height is the
+    /// measured one. While searching, every matching day is built too.
     @ViewBuilder
     private func agenda(_ snapshot: CalendarPageSnapshot) -> some View {
-        LazyVStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             // Every day on its own, each with its grey date tile, empty days
             // too (owner, 2026-10-31: the older agenda).
             ForEach(Array(snapshot.groups.enumerated()), id: \.element.id) { index, group in
