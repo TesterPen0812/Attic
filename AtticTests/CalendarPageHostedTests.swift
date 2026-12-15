@@ -23,6 +23,36 @@ private final class CalendarAccessProbe: CalendarEventSource {
     func search(_ text: String, in interval: DateInterval) -> [CalendarEvent] { [] }
 }
 
+/// EXPLORE: one input changed at a time.
+@MainActor
+final class LeaveInputs: ObservableObject {
+    @Published var current = true
+    @Published var travel: CGFloat = 0
+    @Published var unrelated = 0
+    @Published var interactive = true
+    @Published var tick = 0
+}
+private struct LeaveUnrelatedKey: EnvironmentKey { static let defaultValue = 0 }
+extension EnvironmentValues {
+    fileprivate var leaveUnrelated: Int { get { self[LeaveUnrelatedKey.self] } set { self[LeaveUnrelatedKey.self] = newValue } }
+}
+struct LeaveInputsView: View {
+    @ObservedObject var inputs: LeaveInputs
+    let kept: Bool
+    let content: AnyView
+    var body: some View {
+        let _ = inputs.tick
+        Group {
+            if kept {
+                KeptContentHost(drawn: true, interactive: inputs.interactive, claimsKeyboard: false, page: .calendar) { content }
+            } else { content }
+        }
+        .environment(\.atticPanelPageIsCurrent, inputs.current)
+        .environment(\.panelPageTravel, inputs.travel)
+        .environment(\.leaveUnrelated, inputs.unrelated)
+    }
+}
+
 /// The page as the panel's current page while `probe.onScreen`, and as a
 /// page being left (still drawn) once it is false.
 private struct CalendarCurrentProbeView<Content: View>: View {
@@ -326,6 +356,43 @@ final class CalendarPageHostedTests: XCTestCase {
             page.settle(1)
             XCTAssertLessThanOrEqual(CalendarPage.contentHeights.count, 1,
                                      "leaving settles in a pass, not pass after pass: \(CalendarPage.contentHeights.prefix(6))")
+        }
+    }
+
+    func testExploreWhatALeaveLaysOut() throws {
+        for kept in [false, true] {
+            for variation in ["tick", "unrelated", "travel", "current", "interactive", "leave", "leaveAnimated"] {
+                let inputs = LeaveInputs()
+                try withPage(events: [], seed: seedOverdueTasks(450), height: 464, inputs: inputs, kept: kept) { page in
+                    page.settle(1.5)
+                    func read(_ step: String, _ change: () -> Void) {
+                        CalendarRowLayoutCount.sizes = 0; CalendarRowLayoutCount.places = 0
+                        AtticTaskRow.tagMenuBuilds = 0; AtticTaskRow.evaluations = [:]; CalendarPage.contentHeights = []
+                        let bodies = CalendarPage.bodyEvaluations
+                        let began = ProcessInfo.processInfo.systemUptime
+                        change()
+                        page.host.layoutSubtreeIfNeeded()
+                        let first = (CalendarRowLayoutCount.sizes, AtticTaskRow.tagMenuBuilds, ProcessInfo.processInfo.systemUptime - began)
+                        page.settle(1)
+                        print("EXPLORE kept=\(kept) \(variation) \(step) first=\(first.0)/\(first.1) in \(Int(first.2 * 1000))ms total sizes=\(CalendarRowLayoutCount.sizes) places=\(CalendarRowLayoutCount.places) tagMenus=\(AtticTaskRow.tagMenuBuilds) rowBodies=\(AtticTaskRow.evaluations.values.reduce(0, +)) pageBodies=\(CalendarPage.bodyEvaluations - bodies) heights=\(CalendarPage.contentHeights.count)")
+                    }
+                    read("idle") {}
+                    read("go") {
+                        switch variation {
+                        case "tick": inputs.tick += 1
+                        case "unrelated": inputs.unrelated += 1
+                        case "travel": inputs.travel = 320
+                        case "current": inputs.current = false
+                        case "interactive": inputs.interactive = false
+                        case "leave": inputs.current = false; inputs.travel = 320; inputs.interactive = false
+                        default: withAnimation(.smooth(duration: 0.3)) { inputs.current = false; inputs.travel = 320; inputs.interactive = false }
+                        }
+                    }
+                    read("back") {
+                        inputs.current = true; inputs.travel = 0; inputs.interactive = true; inputs.unrelated = 0
+                    }
+                }
+            }
         }
     }
 
@@ -1241,7 +1308,7 @@ final class CalendarPageHostedTests: XCTestCase {
                           taskActions: ((TaskStore) -> CalendarTaskRowActions)? = nil, keyWindow: Bool = false,
                           height: CGFloat = 900, makeWriter: (() throws -> CalendarEventWriter)? = nil,
                           resumeDefaults: UserDefaults? = nil, chrome: PanelSharedChrome? = nil,
-                          current: CalendarVisibilityProbe? = nil,
+                          current: CalendarVisibilityProbe? = nil, inputs: LeaveInputs? = nil, kept: Bool = false,
                           _ body: (MountedPage) throws -> Void) throws {
         let store = try makeTestStore()
         try seed(store)
@@ -1266,7 +1333,7 @@ final class CalendarPageHostedTests: XCTestCase {
             : NSWindow(contentRect: CGRect(origin: CGPoint(x: -4_000, y: -4_000), size: size),
                        styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: current.map { AnyView(CalendarCurrentProbeView(probe: $0, content: page)) } ?? AnyView(page))
+        let host = NSHostingView(rootView: inputs.map { AnyView(LeaveInputsView(inputs: $0, kept: kept, content: AnyView(page))) } ?? current.map { AnyView(CalendarCurrentProbeView(probe: $0, content: page)) } ?? AnyView(page))
         window.contentView = host
         window.orderFront(nil)
         if keyWindow { window.makeKey() }

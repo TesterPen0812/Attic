@@ -1748,6 +1748,8 @@ struct AtticTaskRow: View {
     }
 
     #if DEBUG
+    /// Test seam: how many times a row's tag colour menu was built.
+    static var tagMenuBuilds = 0
     /// Test seam: how many times each row's body ran (bounded-update tests).
     static var evaluations: [UUID: Int] = [:]
     /// Test seam: whether each row last drew its ›.
@@ -3215,6 +3217,9 @@ private struct AtticTagColourMenu: ViewModifier {
     @Environment(\.atticTagColouring) private var colouring
 
     func body(content: Content) -> some View {
+        #if DEBUG
+        let _ = AtticTaskRow.tagMenuBuilds += 1
+        #endif
         let commands = colouring.colourCommands(for: tag)
         if commands.isEmpty {
             content

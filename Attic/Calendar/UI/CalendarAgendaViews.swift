@@ -110,6 +110,9 @@ struct CalendarAgendaDay: View, Equatable {
                         taskRow(task)
                         .atticContextMenu { taskActions.commands(for: task.id) }
                         .accessibilityIdentifier("calendar-task-\(task.id.uuidString)")
+                        #if DEBUG && ATTIC_UNIT_TEST_HOST
+                        .modifier(CalendarRowLayoutCount())
+                        #endif
                     case let .event(event):
                         CalendarEventRow(event: event, day: group.day, today: today, rows: eventRows)
                             .modifier(AgentEventArrival(id: event.id))
@@ -659,3 +662,27 @@ extension EnvironmentValues {
     /// agenda's now line hold the minute clock. True outside the page.
     @Entry var calendarClockIsLive = true
 }
+
+#if DEBUG && ATTIC_UNIT_TEST_HOST
+/// Test seam: how many times SwiftUI measured and placed an agenda task row.
+/// A row whose layout is still valid is answered from SwiftUI's cache and
+/// does not reach this.
+struct CalendarRowLayoutCount: ViewModifier {
+    nonisolated(unsafe) static var sizes = 0
+    nonisolated(unsafe) static var places = 0
+
+    struct Count: Layout {
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            CalendarRowLayoutCount.sizes += 1
+            return subviews.first?.sizeThatFits(proposal) ?? .zero
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            CalendarRowLayoutCount.places += 1
+            subviews.first?.place(at: bounds.origin, proposal: proposal)
+        }
+    }
+
+    func body(content: Content) -> some View { Count { content } }
+}
+#endif
