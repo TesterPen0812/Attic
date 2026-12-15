@@ -25,9 +25,9 @@ extension TasksPageModel {
         let destination = store.record(withID: parentID)?.title ?? ""
         let title = task.title
         if renamingSubtaskID == id { cancelSubtaskRename() }
-        let outcome = library.moveSubtask(id, toTask: parentID)
+        let (outcome, step) = recordingToastStep { library.moveSubtask(id, toTask: parentID) }
         guard outcome.isApplied else { return outcome }
-        showToast(String(localized: "Moved “\(title)” to “\(destination)”"))
+        showToast(String(localized: "Moved “\(title)” to “\(destination)”"), undoing: step)
         return outcome
     }
 
@@ -40,13 +40,13 @@ extension TasksPageModel {
         guard let task = store.record(withID: id), task.parentID != nil else { return .failed(.taskGone) }
         let title = task.title
         if renamingSubtaskID == id { cancelSubtaskRename() }
-        let outcome = library.moveSubtask(id, toTask: nil)
+        let (outcome, step) = recordingToastStep { library.moveSubtask(id, toTask: nil) }
         guard outcome.isApplied else { return outcome }
         if focusedSubtaskID == id { focusedSubtaskID = nil }
         selectOnly(id)
         addedRequest = ScrollRequest(id: id)
         let listed = store.record(withID: id)?.listedStatus == .backlog ? String(localized: "Backlog") : String(localized: "Now")
-        showToast(String(localized: "“\(title)” is now a task in \(listed)"))
+        showToast(String(localized: "“\(title)” is now a task in \(listed)"), undoing: step)
         return outcome
     }
 }

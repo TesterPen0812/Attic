@@ -46,14 +46,16 @@ extension TasksPageModel {
         let live = ids.filter { listedTask($0) != nil }
         guard !live.isEmpty else { return ids.isEmpty ? .applied : .failed(.taskGone) }
         guard live.contains(where: { listedTask($0)?.dueDay != day }) else { return .applied }
-        let outcome = reachesDoneLog(live)
-            ? library.updateListedTasks(live, dueDay: .some(day))
-            : library.updateTaskFields(live, dueDay: .some(day))
+        let (outcome, step) = recordingToastStep {
+            reachesDoneLog(live)
+                ? library.updateListedTasks(live, dueDay: .some(day))
+                : library.updateTaskFields(live, dueDay: .some(day))
+        }
         if reachesDoneLogAfterEdit(live) { reloadDoneLogAfterEdit() }
         guard outcome.isApplied else { return outcome }
         if day != nil { followDatedOutOfLater(live) }
         pruneInvisibleSelection(on: tab)
-        showToast(dueDayToast(day, count: live.count))
+        showToast(dueDayToast(day, count: live.count), undoing: step)
         return outcome
     }
 
@@ -81,10 +83,10 @@ extension TasksPageModel {
         case .clear: day = nil
         }
         guard task.dueDay != day else { return .applied }
-        let outcome = library.moveTask(id, toDueDay: day, before: drop.before, after: drop.after)
+        let (outcome, step) = recordingToastStep { library.moveTask(id, toDueDay: day, before: drop.before, after: drop.after) }
         guard outcome.isApplied else { return outcome }
         pruneInvisibleSelection(on: tab)
-        showToast(dueDayToast(day, count: 1))
+        showToast(dueDayToast(day, count: 1), undoing: step)
         return outcome
     }
 
@@ -106,13 +108,15 @@ extension TasksPageModel {
         let live = ids.filter { listedTask($0) != nil }
         guard !live.isEmpty else { return ids.isEmpty ? .applied : .failed(.taskGone) }
         let removing = tagState(tag, for: live) == .on
-        let outcome = reachesDoneLog(live)
-            ? library.updateListedTasks(live, addingTag: removing ? nil : tag, removingTag: removing ? tag : nil)
-            : library.updateTaskFields(live, addingTag: removing ? nil : tag, removingTag: removing ? tag : nil)
+        let (outcome, step) = recordingToastStep {
+            reachesDoneLog(live)
+                ? library.updateListedTasks(live, addingTag: removing ? nil : tag, removingTag: removing ? tag : nil)
+                : library.updateTaskFields(live, addingTag: removing ? nil : tag, removingTag: removing ? tag : nil)
+        }
         if reachesDoneLogAfterEdit(live) { reloadDoneLogAfterEdit() }
         guard outcome.isApplied else { return outcome }
         pruneInvisibleSelection(on: tab)
-        showToast(removing ? String(localized: "Removed #\(tag)") : String(localized: "Tagged #\(tag)"))
+        showToast(removing ? String(localized: "Removed #\(tag)") : String(localized: "Tagged #\(tag)"), undoing: step)
         return outcome
     }
 
