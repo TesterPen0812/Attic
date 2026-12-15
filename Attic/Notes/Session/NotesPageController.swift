@@ -4171,7 +4171,9 @@ extension NotesPageController {
         let keepWorkspace = session?.workspacePage?.activeLease != nil && session?.isItemDeleted == true
         if !keepWorkspace { cache[noteID] = nil }
         recency.removeAll { $0 == noteID }
-        if lastViewedNoteID == noteID { defaults?.removeObject(forKey: Self.lastViewedKey) }
+        // `lastViewedNoteID` keeps naming this note: every reader checks that
+        // the note is there, and an Undo (the toast, ⌘Z, a family restore)
+        // brings it back as All notes' selected row, so ⌘⌫ reaches it again.
         if let session, active === session {
             active = nil
             isLibraryPresented = true
