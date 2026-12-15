@@ -94,6 +94,7 @@ struct CalendarAgendaDay: View, Equatable {
     }
 
     var body: some View {
+        let _ = HangDiag.bump("day")
         #if DEBUG && ATTIC_UNIT_TEST_HOST
         let _ = Self.bodyEvaluationsByDay[group.day, default: 0] += 1
         let _ = Self.todayByDay[group.day] = today

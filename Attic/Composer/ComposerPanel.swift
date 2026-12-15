@@ -215,6 +215,7 @@ struct PanelComposerScrollRoom: ViewModifier {
         let base: CGFloat
 
         func body(content: Content) -> some View {
+            let _ = HangDiag.change("composer-room-\(base)", "\(room.height)")
             content.contentMargins(.bottom, base + PanelComposerScrollRoom.extra(height: room.height), for: .scrollContent)
         }
     }

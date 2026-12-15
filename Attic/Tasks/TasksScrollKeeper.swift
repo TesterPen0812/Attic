@@ -414,6 +414,7 @@ struct PanelResumeScrollKeeper: NSViewRepresentable {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         func update(ready: Bool, navigationID: String) {
+            HangDiag.change("keeper-update-" + key, "ready=\(ready) nav=\(navigationID) restoring=\(restoring)")
             if self.navigationID != navigationID {
                 restoring = false
                 // An explicit navigation can have already set a new resume
@@ -466,6 +467,7 @@ struct PanelResumeScrollKeeper: NSViewRepresentable {
             guard let y = defaults?.object(forKey: key) as? Double, y.isFinite else { return }
             var origin = scroll.contentView.bounds.origin
             origin.y = TasksScrollKeeper.clampedOriginY(CGFloat(y), in: scroll)
+            HangDiag.log("keeper-restore \(key) saved=\(y) to=\(origin.y) from=\(scroll.contentView.bounds.origin.y)")
             scroll.contentView.scroll(to: origin)
             scroll.reflectScrolledClipView(scroll.contentView)
         }

@@ -732,7 +732,22 @@ final class AtticFrameWatch: NSObject {
 
 /// SCRATCH (never merge): hidden-list hang diagnostics, on only with ATTIC_HANG_DIAG=1. Lines `HD <t> ...` on stderr.
 enum HangDiag {
-    static let on = ProcessInfo.processInfo.environment["ATTIC_HANG_DIAG"] == "1"
+    static let on: Bool = {
+        let v = ProcessInfo.processInfo.environment["ATTIC_HANG_DIAG"] == "1"
+        // _printChanges writes to stdout: interleave it with the HD lines.
+        if v { setvbuf(stdout, nil, _IONBF, 0); dup2(2, 1) }
+        return v
+    }()
+    nonisolated(unsafe) static var counts: [String: Int] = [:]
+    static func bump(_ name: String) { if on { counts[name, default: 0] += 1 } }
+    static var countsText: String { counts.keys.sorted().map { "\($0)=\(counts[$0]!)" }.joined(separator: " ") }
+    nonisolated(unsafe) static var lastText: [String: String] = [:]
+    /// Logs `text` under `name` only when it differs from the last one.
+    static func change(_ name: String, _ text: String) {
+        guard on, lastText[name] != text else { return }
+        lastText[name] = text
+        log(name + " " + text)
+    }
     static func log(_ text: @autoclosure () -> String) {
         guard on else { return }
         FileHandle.standardError.write(Data((String(format: "HD %.4f ", CACurrentMediaTime()) + text() + "\n").utf8))

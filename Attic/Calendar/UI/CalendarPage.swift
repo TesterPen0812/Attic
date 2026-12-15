@@ -88,6 +88,7 @@ struct CalendarPage: View {
         let _ = Self.bodyEvaluations += 1
         #endif
         let snapshot = model.snapshot
+        let _ = HangDiag.on ? { HangDiag.bump("calBody"); HangDiag.log("cal-body cur=\(isCurrent) vis=\(panelIsVisible) load=\(model.isLoadingEvents) groups=\(snapshot.groups.count) focus=\(String(describing: taskFocus))"); Self._printChanges() }() : ()
         ZStack(alignment: .top) {
             VStack(spacing: 0) {
                 Color.clear.frame(height: layout.headerBottom)
@@ -162,6 +163,7 @@ struct CalendarPage: View {
             if flags.weekView, !weekOnly { scrollPosition.scrollTo(y: CalendarMonthMath.weekViewOffset(weekCount: count)) }
         }
         .onChange(of: model.isWeekPicked) { _, week in foldToPickedView(week: week) }
+        .onChange(of: taskFocus) { old, new in HangDiag.log("cal-focus \(String(describing: old))->\(String(describing: new))") }
         // A container, so its id does not replace its controls' own.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("calendar-page")
@@ -173,6 +175,7 @@ struct CalendarPage: View {
         #if DEBUG && ATTIC_UNIT_TEST_HOST
         Self.scrollerBuilds += 1
         #endif
+        let _ = HangDiag.bump("scroller")
         let (weeks, pinnedIndex) = gridWeeks(snapshot)
         let rowTop = pinnedIndex.map { CGFloat($0) * CalendarDesign.weekPitch }
         return ScrollView(.vertical) {
@@ -215,11 +218,13 @@ struct CalendarPage: View {
         .scrollPosition($scrollPosition)
         .onScrollGeometryChange(for: ScrollFlags.self) { geometry in
             let offset = geometry.contentOffset.y + geometry.contentInsets.top
+            HangDiag.change("cal-scroll", String(format: "off=%.1f content=%.1f container=%.1f insetB=%.1f", offset, geometry.contentSize.height, geometry.containerSize.height, geometry.contentInsets.bottom))
             lastOffset.y = offset
             return ScrollFlags(pinned: CalendarMonthMath.isPinned(offset: offset, pinnedIndex: pinnedIndex, was: flags.pinned),
                                weekView: weekOnly
                                    || CalendarMonthMath.isWeekView(offset: offset, weekCount: weeks.count, was: flags.weekView))
         } action: { _, new in
+            if flags != new { HangDiag.log("cal-flags \(flags)->\(new)") }
             if flags != new { flags = new }
         }
         // The grid is cut at the weekday letters: nothing scrolls up under them.
