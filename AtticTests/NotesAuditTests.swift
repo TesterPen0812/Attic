@@ -311,6 +311,57 @@ final class NotesAuditTests: XCTestCase {
         }
     }
 
+    /// The toast's Undo, an ↑ ↓ row and Back agree with ⌘Z; a note opened
+    /// since the delete keeps the selection.
+    func testTheSelectionAfterAnUndoneDeleteIsTheSameOnEveryRoute() async throws {
+        let controller = makeController()
+        let b = try create([.text("Beta")])
+        let a = try create([.text("Alpha")])
+        await XCTAssertTrueAsync(await controller.openDurably(noteID: a))
+        XCTAssertTrue(controller.showLibrary())
+        let library = try mountLibrary(controller)
+        defer { library.close() }
+
+        // The toast's Undo.
+        XCTAssertTrue(try library.press(51, .command))
+        waitForTestOperation("the delete") { store.note(withID: a) == nil && controller.libraryUndoStepID != nil }
+        let step = try XCTUnwrap(controller.libraryUndoStepID)
+        _ = await NotesEditorPage.undoDelete(noteID: a, step: step, controller: controller, store: store)
+        XCTAssertNotNil(store.note(withID: a))
+        XCTAssertEqual(controller.librarySelectionID, a)
+
+        // A row ↑ ↓ reached: it is the keyboard's row again.
+        library.model.highlightedID = b
+        XCTAssertTrue(try library.press(51, .command))
+        waitForTestOperation("the row's delete") { store.note(withID: b) == nil && controller.canUndoLibrary }
+        XCTAssertFalse(try library.press(51, .command), "a deleted row's ⌘⌫ never takes another note")
+        XCTAssertNotNil(store.note(withID: a))
+        XCTAssertTrue(try library.press(6, .command))
+        waitForTestOperation("the row's undo") { store.note(withID: b) != nil }
+        XCTAssertTrue(try library.press(51, .command))
+        waitForTestOperation("the row's second delete") { store.note(withID: b) == nil && controller.canUndoLibrary }
+        XCTAssertTrue(try library.press(6, .command))
+        waitForTestOperation("the row's second undo") { store.note(withID: b) != nil }
+        library.model.highlightedID = nil
+
+        // Another note opened since the delete stays the selected one.
+        XCTAssertTrue(try library.press(51, .command))
+        waitForTestOperation("the selected note's delete") { store.note(withID: a) == nil && controller.canUndoLibrary }
+        await XCTAssertTrueAsync(await controller.openDurably(noteID: b))
+        XCTAssertTrue(controller.showLibrary())
+        await XCTAssertTrueAsync(await controller.undoLibraryDurably())
+        XCTAssertNotNil(store.note(withID: a))
+        XCTAssertEqual(controller.librarySelectionID, b)
+
+        // With nothing opened, Back returns to the note that came back.
+        await XCTAssertTrueAsync(await controller.openDurably(noteID: a))
+        XCTAssertTrue(controller.showLibrary())
+        await XCTAssertTrueAsync(await controller.deleteNoteDurably(noteID: a))
+        await XCTAssertTrueAsync(await controller.undoLibraryDurably())
+        controller.dismissLibrary()
+        XCTAssertEqual(controller.active?.noteID, a)
+    }
+
     func testAStepThatCanNeverApplyIsDroppedAndOneThatFailedIsKept() async throws {
         let controller = makeController()
         let a = try create([.text("Alpha")])

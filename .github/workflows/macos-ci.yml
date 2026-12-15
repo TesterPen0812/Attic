@@ -118,9 +118,9 @@ jobs:
           Scripts/xcodebuild_locked.sh test-without-building -project Attic.xcodeproj -scheme Attic \
             -configuration Local -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/AtticFKA" \
             -resultBundlePath "$RUNNER_TEMP/AtticFKA-focused.xcresult" CODE_SIGNING_ALLOWED=NO \
-            -parallel-testing-enabled NO -only-testing:AtticTests/NoteAttachmentFrameTests \
+            -parallel-testing-enabled NO \
             -only-testing:AtticTests/NotesAuditTests -only-testing:AtticTests/NotesLibraryRowsDesignTests \
-            -only-testing:AtticTests/PanelIntegrationTests/testN40WhoHasTheKeyboardInTheLibrary
+            -only-testing:AtticTests/PanelIntegrationTests/testN26TableInTheRealPanel
       - name: Upload focused keyboard evidence
         if: always()
         uses: actions/upload-artifact@v4

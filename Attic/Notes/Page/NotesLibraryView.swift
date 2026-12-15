@@ -5,7 +5,8 @@ import SwiftUI
 /// recent tags as far as they fit and More tags… (a click filters), a quiet
 /// magnifier at its end, then the notes in date groups. Typing, ⌘F or the
 /// magnifier turn the label line into the search field (a springy
-/// take-over); ↑ ↓ move through the rows, Return opens (or, when a search
+/// take-over); ↑ ↓ move through the rows, Return opens the row they are on,
+/// else the selected note, unless a control has the keyboard (or, when a search
 /// found nothing, makes the note it names), ⌘⌫ deletes; Esc ends the
 /// search, then goes back to the note.
 struct NotesLibraryView: View {
@@ -284,7 +285,10 @@ struct NotesLibraryView: View {
         case let .move(step):
             model.moveHighlight(by: step, in: groups, from: selected)
         case .open:
-            if let id = model.openTarget(in: groups) ?? (event.modifierFlags.contains(.command) ? model.commandTarget(in: groups, selected: selected) : nil) {
+            // The selected note opens on ⌘Return, and on Return while no
+            // control has the keyboard (a focused button keeps its Return).
+            let opensSelected = event.modifierFlags.contains(.command) || (!fieldFocused && keys.noControlHasKeyboard)
+            if let id = model.openTarget(in: groups) ?? (opensSelected ? model.commandTarget(in: groups, selected: selected) : nil) {
                 onOpen(id)
             } else if !event.modifierFlags.contains(.command), fieldFocused, let title = model.queryForNewNote(in: all) {
                 // Nothing matched: Return makes the note the search names.
@@ -661,6 +665,8 @@ struct NotesLibraryView: View {
 @MainActor
 final class NotesLibraryKeys: ObservableObject {
     weak var window: NSWindow?
+    /// The library's own place in the window (`NotesWindowReader`).
+    weak var page: NSView?
     var handler: ((NSEvent) -> Bool)?
     private var monitor: Any?
     private var owner: UUID?
@@ -687,6 +693,18 @@ final class NotesLibraryKeys: ObservableObject {
         monitor = nil
     }
 
+    /// No control has the keyboard: it rests with the window, or with a
+    /// view the library itself lies in (a page's hosting view). A focused
+    /// control, SwiftUI's or AppKit's, and a field's editor are responders
+    /// beside the library, never around it; an open menu or pop-over keeps
+    /// its keys whoever is first responder.
+    var noControlHasKeyboard: Bool {
+        guard AtticGlassMenu.current == nil, !AtticTextInput.isPopoverOpen else { return false }
+        guard let window, let responder = window.firstResponder, responder !== window else { return true }
+        guard let view = responder as? NSView, let page else { return false }
+        return page.isDescendant(of: view)
+    }
+
     /// Gives a keystroke to a text view through the text-input system
     /// (its input method composes it), as if it had been typed there.
     static func deliver(_ event: NSEvent, to editor: NSTextView) {
@@ -700,11 +718,13 @@ private struct NotesWindowReader: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let view = ReaderView()
         view.keys = keys
+        keys.page = view
         return view
     }
 
     func updateNSView(_ view: NSView, context: Context) {
         keys.window = view.window
+        keys.page = view
     }
 
     private final class ReaderView: NSView {

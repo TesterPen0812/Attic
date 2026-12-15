@@ -215,7 +215,8 @@ final class NotesLibraryRowsDesignTests: XCTestCase {
                 .environment(\.panelComposer, composerOpen ? PanelComposerRoute(open: { _, _ in }, isOpen: { true }) : nil)
             host.rootView = AnyView(VStack(spacing: 0) {
                 view.frame(width: 320, height: 460)
-                Text(verbatim: "A control").frame(width: 120, height: 30).focusable()
+                // `.edit`: takes the keyboard with Full Keyboard Access off too.
+                Text(verbatim: "A control").frame(width: 120, height: 30).focusable(true, interactions: .edit)
             })
             window.contentView = host
             host.addSubview(field)

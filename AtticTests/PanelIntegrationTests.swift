@@ -1191,6 +1191,77 @@ final class PanelIntegrationTests: XCTestCase {
         XCTAssertTrue(window.firstResponder === responder, "late focus restoration cannot focus hidden Notes")
     }
 
+    func testN26TableInTheRealPanel() async throws {
+        let panel = try makePanel()
+        await panel.noteDraft.pages.startAndWait()
+        var lost: [String] = []
+        for (round, above) in [0, 2, 4, 6, 8, 11, 14, 18, 24, 34].enumerated() {
+            var blocks: [NoteBlock] = [.text("Orkney \(above)")]
+            for index in 0..<above {
+                blocks.append(.text(index % 3 == 0 ? "A longer paragraph about the ferry and the cliffs that wraps over more than one line in the panel \(index)." : "Line \(index)"))
+            }
+            blocks.append(.text("Distances are rough."))
+            let (id, _) = try panel.notes.createDocumentNote(id: UUID(), document: NoteDocument(blocks: blocks)).get()
+            XCTAssertTrue(panel.noteDraft.pages.open(noteID: id))
+            panel.noteDraft.pages.dismissLibrary()
+            if round == 0 { XCTAssertEqual(panel.monitor.revealProgrammatically(section: .notes, takesKeyboard: true), .shown) }
+            spin(0.5)
+            let window = panel.controller.panelForTesting
+            let engine = try XCTUnwrap(panel.noteDraft.pages.active).engine
+            let textView = try XCTUnwrap(engine.textView)
+            window.makeFirstResponder(textView)
+            textView.setSelectedRange(NSRange(location: engine.textStorage.length, length: 0))
+            textView.scrollRangeToVisible(textView.selectedRange())
+            spin(0.2)
+            func key(_ characters: String, _ code: UInt16 = 0, _ flags: NSEvent.ModifierFlags = [], wait: Double) {
+                guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                    isARepeat: false, keyCode: code) else { return }
+                NSApp.sendEvent(event)
+                if wait > 0 { spin(wait) }
+            }
+            func probe(_ step: String) {
+                let name = "P\(above) \(step)"
+                guard let view = engine.tableViews().first, let attachment = view.attachment, let range = engine.range(ofTable: attachment),
+                      let text = engine.attachmentFrame(at: range.location) else { print("N26 \(name): no table"); return }
+                let visible = textView.visibleRect
+                let hosted = view.window === window && view.isDescendant(of: textView) && !view.isHiddenOrHasHiddenAncestor
+                let at = hosted ? view.convert(view.bounds, to: textView) : .null
+                let shows = text.intersects(visible)
+                let blank = hosted && shows && (view.visibleRect.isEmpty || view.alphaValue < 1)
+                let gone = shows && (!hosted || blank || abs(at.minY - text.minY) > 1 || abs(at.height - text.height) > 1)
+                print("N26 \(name): lost=\(gone) hosted=\(hosted) parked=\(view.isParked) shows=\(shows) blank=\(blank) super=\(view.superview.map { String(describing: type(of: $0)) } ?? "nil") inWindow=\(view.window != nil) text=\(NSStringFromRect(text)) view=\(NSStringFromRect(at)) visible=\(NSStringFromRect(visible)) fr=\(window.firstResponder.map { String(describing: type(of: $0)) } ?? "nil")")
+                if gone { lost.append(name) }
+            }
+            let pause = round % 2 == 0 ? 0.03 : 0
+            XCTAssertTrue(engine.insertTable()); spin(0.2); probe("inserted")
+            for (index, text) in ["Day", "Walk", "Distance", "Saturday", "Yesnaby cliffs", "9 km", "Sunday", "Brough of Birsay", "6 km"].enumerated() {
+                for character in text { key(String(character), wait: pause) }
+                if index < 8 { key("\t", 48, wait: pause) }
+                spin(0.03); probe("cell \(index)")
+            }
+            key("\t", 48, wait: 0.1); probe("last tab")
+            // A press in a paragraph above, the Format row, Escape.
+            let place = (engine.textStorage.string as NSString).range(of: "Distances")
+            window.makeFirstResponder(textView)
+            textView.setSelectedRange(NSRange(location: place.location + 3, length: 0))
+            spin(0.2); probe("pressed above")
+            key("t", 17, .command, wait: 0.5); probe("format row")
+            key("\u{1b}", 53, wait: 0.5); probe("escape")
+            if window.firstResponder !== textView { print("N26 P\(above) keyboard is elsewhere"); window.makeFirstResponder(textView) }
+            key("\u{F701}", 125, [.command, .numericPad, .function], wait: pause); spin(0.05); probe("to the end")
+            print("N26 P\(above) end selection=\(textView.selectedRange().location) length=\(engine.textStorage.length)")
+            for (index, character) in "Costs are split four ways.".enumerated() {
+                key(String(character), wait: pause)
+                if pause > 0 { probe("typed \(index)") }
+            }
+            spin(0.3); probe("typed all")
+            for index in 0..<4 { key("\r", 36, wait: 0.05); probe("return \(index)") }
+            spin(0.5); probe("end")
+        }
+        XCTAssertEqual(lost, [])
+    }
+
     func testN40WhoHasTheKeyboardInTheLibrary() async throws {
         let panel = try makePanel()
         let (id, _) = try panel.notes.createDocumentNote(id: UUID(), document: NoteDocument(blocks: [.text("One"), .text("Body")])).get()
