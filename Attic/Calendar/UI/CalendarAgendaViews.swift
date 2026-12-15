@@ -94,6 +94,7 @@ struct CalendarAgendaDay: View, Equatable {
     }
 
     var body: some View {
+        let _ = LD.bump("day")
         #if DEBUG && ATTIC_UNIT_TEST_HOST
         let _ = Self.bodyEvaluationsByDay[group.day, default: 0] += 1
         let _ = Self.todayByDay[group.day] = today
@@ -110,6 +111,7 @@ struct CalendarAgendaDay: View, Equatable {
                         taskRow(task)
                         .atticContextMenu { taskActions.commands(for: task.id) }
                         .accessibilityIdentifier("calendar-task-\(task.id.uuidString)")
+                        .ldCount("row")
                     case let .event(event):
                         CalendarEventRow(event: event, day: group.day, today: today, rows: eventRows)
                             .modifier(AgentEventArrival(id: event.id))

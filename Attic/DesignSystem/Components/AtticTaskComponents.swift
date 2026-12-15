@@ -1737,6 +1737,7 @@ struct AtticTaskRow: View {
     @State private var hovered = false
     @State private var dateHovered = false
     @State private var probeID = UUID()
+    @Environment(\.atticPanelPage) private var ldPage
 
     private enum HoverPart: Hashable { case row, date }
 
@@ -1764,6 +1765,7 @@ struct AtticTaskRow: View {
         #endif
         let tokens = design.tokens
         let m = AtticTaskRowMetrics.self
+        let _ = LD.bump("rowBody.\(ldPage?.rawValue ?? "-")")
         let state = AtticStateResolver(forced: forced, isEnabled: isEnabled, isHovered: hovered, isPressed: false, isFocused: false).state
         // Captures have no focus system: FocusState is read only when live.
         // The ring shows only while the keyboard drives (a click shows none).
@@ -2291,6 +2293,7 @@ struct AtticTaskDetails: View {
     var body: some View {
         let m = AtticTaskRowMetrics.self
         let text: AtticInk = disabled ? .disabledText : .helper
+        let _ = LD.bump("details")
         // The design's meta grey (`AtticPanelTone.meta`); on a selected or
         // pressed row, the grey that keeps its floor there (1A).
         let tone = disabled ? nil : Self.greyInk(tokens: design.tokens, onSelectedRow: onSelectedRow)
@@ -2364,22 +2367,40 @@ private struct AtticDetailsTags: View {
     private static let spacing = AtticTagMetrics.inlineGap
 
     var body: some View {
+        let _ = LD.bump("tagsBody")
+        if LD.variant == "nofit" {
+            HStack(spacing: Self.spacing) {
+                AtticTagLabel(name: tags[0], disabled: disabled, truncates: true)
+                    .atticTagColourMenu(tags[0])
+                if tags.count > 1 { more() }
+            }
+            .ldMark("cand3").ldCount("tags")
+            .padding(.trailing, AtticTagMetrics.inlineFillOutset)
+        } else {
+            ldBody
+        }
+    }
+
+    @ViewBuilder private var ldBody: some View {
         // Each tag in its own colour (colour pass, owner 2026-10-10).
         let tagLine = ViewThatFits(in: .horizontal) {
-            all()
+            all().ldMark("cand1")
             if tags.count > 1 {
                 HStack(spacing: Self.spacing) {
                     AtticTagLabel(name: tags[0], disabled: disabled).fixedSize()
                         .atticTagColourMenu(tags[0])
                     more()
                 }
+                .ldMark("cand2")
             }
             HStack(spacing: Self.spacing) {
                 AtticTagLabel(name: tags[0], disabled: disabled, truncates: true)
                     .atticTagColourMenu(tags[0])
                 if tags.count > 1 { more() }
             }
+            .ldMark("cand3")
         }
+        .ldCount("tags")
         // The last fill's reach, so the next item starts the line's gap after it.
         let content = tagLine.padding(.trailing, AtticTagMetrics.inlineFillOutset)
         if let onTags, !disabled {
@@ -3215,7 +3236,8 @@ private struct AtticTagColourMenu: ViewModifier {
     @Environment(\.atticTagColouring) private var colouring
 
     func body(content: Content) -> some View {
-        let commands = colouring.colourCommands(for: tag)
+        let commands = LD.variant == "nomenu" ? [] : colouring.colourCommands(for: tag)
+        let _ = LD.bump("tagMenu")
         if commands.isEmpty {
             content
         } else {

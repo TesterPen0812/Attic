@@ -23,6 +23,7 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
     var isInteractive = true {
         didSet {
             guard isInteractive != oldValue else { return }
+            if LD.probe { LD.log("HOST \(String(describing: PanelPageKeyboard.membership(of: self))) interactive=\(isInteractive)") }
             if isInteractive {
                 cameIntoUse = true
                 claimKeyboard()
@@ -58,6 +59,7 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
     var isDrawn = true {
         didSet {
             guard isDrawn != oldValue else { return }
+            if LD.probe { LD.log("HOST \(String(describing: PanelPageKeyboard.membership(of: self))) drawn=\(isDrawn)") }
             guard isDrawn else {
                 // A host made hidden has not laid out yet: its first pass runs anyway.
                 if takesTheHideTurn, window != nil { openTheHideTurn() }
@@ -270,6 +272,7 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
     func setRoot(_ root: AnyView, laidOut: Bool, under transaction: Transaction) {
         // A hidden root is taken in one pass (`isDrawn`).
         if !isDrawn { holdsLayout = false }
+        if LD.probe, ldCalendar { LD.bump("root"); LD.log("ROOT calendar drawn=\(isDrawn) interactive=\(isInteractive) animated=\(transaction.animation != nil)") }
         withTransaction(transaction) {
             rootView = root
             if laidOut, window != nil {
@@ -294,7 +297,10 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
             owesLayout = true
             return
         }
+        let ldStart = LD.now()
+        if LD.probe, ldCalendar { LD.dump("layout-begin interactive=\(isInteractive) drawn=\(isDrawn)") }
         AtticOverlayHierarchy.layoutPass { super.layout() }
+        if LD.probe, ldCalendar { LD.dump(String(format: "layout-end ms=%.1f", (LD.now() - ldStart) * 1000)) }
         if !isDrawn, !bounds.isEmpty { holdsLayout = true }
     }
 
@@ -354,6 +360,8 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
         return true
     }
 
+    private var ldCalendar: Bool { String(describing: PanelPageKeyboard.membership(of: self)).contains("calendar") }
+
     override func isAccessibilityElement() -> Bool {
         isInteractive && isAccessible && super.isAccessibilityElement()
     }
@@ -362,6 +370,7 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
         #if DEBUG
         KeptContentHostCounts.accessibilityChildren(interactive: isInteractive)
         #endif
+        LD.axReads += 1
         return isInteractive && isAccessible ? super.accessibilityChildren() : []
     }
 
@@ -725,6 +734,7 @@ struct KeptEnvironment: ViewModifier {
                 for entry in Self.entries { entry.copy(source, &values) }
                 // Kept while hidden; a drawn run builds its value each time.
                 hold?.output = holding ? values : nil
+                if LD.probe, source.atticPanelPage == .calendar { LD.bump("env"); if LD.leaving, LD.variant == "envdiff" { LD.envDiff(String(describing: values)) } }
             }
             // The panel's default text styles (AtticPanelView's
             // `foregroundStyle`) travel as a style, not a named value.

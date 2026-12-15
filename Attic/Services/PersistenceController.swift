@@ -105,6 +105,7 @@ enum PersistenceController {
         let developmentURL = defaultConfiguration.url
             .deletingLastPathComponent()
             .appendingPathComponent("development.store")
+        LD.seed(developmentURL)
         return ModelConfiguration(
             "development",
             url: developmentURL,

@@ -1273,6 +1273,10 @@ final class AppCoordinator: ObservableObject {
                 self?.newTaskHotKey.apply(combination, enabled: enabled)
             }
         hoverMonitor.start()
+        LD.start(show: { [weak self] in self?.hoverMonitor.keepVisibleForUITesting(makeKey: false) },
+                 go: { [weak self] page in self?.uiState.island.ldRequest(page) },
+                 current: { [weak self] in PanelPage(self?.uiState.selectedSection ?? .tasks) },
+                 visible: { [weak self] in self?.panelController.isVisibleForPerformanceProbe ?? false })
         if !isRunningTests {
             agentAccessObservation = settings.$isAgentAccessEnabled.sink { [weak self] isEnabled in
                 guard let self else { return }

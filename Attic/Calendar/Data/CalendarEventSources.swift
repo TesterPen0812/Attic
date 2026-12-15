@@ -23,6 +23,7 @@ enum CalendarEventSources {
             }
             return CalendarEventSourceStub(events: events)
         }
+        if LD.drive { return CalendarEventSourceStub(accessState: .denied) }
         #if DEBUG
         if UITestingCalendar.isOn { return UITestingCalendarSource() }
         #endif

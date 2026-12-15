@@ -88,6 +88,7 @@ struct CalendarPage: View {
         let _ = Self.bodyEvaluations += 1
         #endif
         let snapshot = model.snapshot
+        let _ = LD.bump("calBody")
         ZStack(alignment: .top) {
             VStack(spacing: 0) {
                 Color.clear.frame(height: layout.headerBottom)
@@ -217,6 +218,7 @@ struct CalendarPage: View {
         .onScrollGeometryChange(for: ScrollFlags.self) { geometry in
             let offset = geometry.contentOffset.y + geometry.contentInsets.top
             lastOffset.y = offset
+            LD.height(geometry.contentSize.height)
             return ScrollFlags(pinned: CalendarMonthMath.isPinned(offset: offset, pinnedIndex: pinnedIndex, was: flags.pinned),
                                weekView: weekOnly
                                    || CalendarMonthMath.isWeekView(offset: offset, weekCount: weeks.count, was: flags.weekView))

@@ -1,6 +1,7 @@
 import AppKit
 import QuartzCore
 import os
+import SwiftUI
 
 /// One Instruments stream: subsystem `com.taha.Attic`, category `Performance`.
 /// All intervals are omitted when signposting is disabled. The UI intervals
@@ -727,4 +728,144 @@ final class AtticFrameWatch: NSObject {
         signposter.endInterval(name, state, "frames=\(frames) late=\(late) worstGapMs=\(worst)")
         self.state = nil
     }
+}
+
+
+/// SCRATCH, never merge: the calendar-leave drive and counters (round 2).
+/// ATTIC_LD_DRIVE=1 shows the panel and switches pages from inside the app;
+/// ATTIC_LD_PROBE=1 counts row work; ATTIC_LD_VARIANT picks an A/B arm.
+enum LD {
+    private static let env = ProcessInfo.processInfo.environment
+    private static let preview = Bundle.main.bundleIdentifier?.hasPrefix("com.taha.Attic.preview.") == true
+    nonisolated static let drive = preview && env["ATTIC_LD_DRIVE"] == "1"
+    nonisolated static let probe = preview && env["ATTIC_LD_PROBE"] == "1"
+    nonisolated static let variant = env["ATTIC_LD_VARIANT"] ?? ""
+    nonisolated(unsafe) static var counts: [String: Int] = [:]
+    nonisolated(unsafe) static var last: [String: Int] = [:]
+    nonisolated(unsafe) static var widths: [String: Int] = [:]
+    nonisolated(unsafe) static var traced = 0
+    nonisolated(unsafe) static var leaving = false
+    nonisolated(unsafe) static var axReads = 0
+    nonisolated(unsafe) static var heights = 0
+    nonisolated(unsafe) static var lastHeight: Double = 0
+    nonisolated(unsafe) static var lastEnv = ""
+    nonisolated(unsafe) static var page = "tasks"
+    static func now() -> Double { CACurrentMediaTime() }
+    static func log(_ t: @autoclosure () -> String) {
+        guard drive || probe else { return }
+        FileHandle.standardError.write(Data((String(format: "LD %.4f ", now()) + t() + "\n").utf8))
+    }
+    static func bump(_ n: String) { if probe { counts[n, default: 0] += 1 } }
+    static func dump(_ why: String) {
+        guard probe else { return }
+        let d = counts.keys.sorted().compactMap { k -> String? in let v = counts[k]! - (last[k] ?? 0); return v == 0 ? nil : "\(k)=\(v)" }
+        last = counts
+        log("STEP \(why) " + d.joined(separator: " "))
+    }
+    static func height(_ h: Double) {
+        guard h != lastHeight else { return }
+        lastHeight = h; heights += 1
+        if probe { dump(String(format: "height=%.1f", h)) }
+    }
+    static func size(_ name: String, _ p: ProposedViewSize, _ s: CGSize) {
+        func t(_ v: CGFloat?) -> String { v.map { $0 == .infinity ? "inf" : String(format: "%.1f", $0) } ?? "nil" }
+        bump(name + ".size"); bump(name + ".size.w" + (p.width == nil ? "nil" : p.width == .infinity ? "inf" : p.width == 0 ? "0" : "fin"))
+        if name == "tags", leaving, traced < 400 { traced += 1; log("TAGSIZE p=\(t(p.width))x\(t(p.height)) -> \(t(s.width))x\(t(s.height))") }
+    }
+    static func envDiff(_ text: String) {
+        let old = Set(lastEnv.components(separatedBy: ", ")); let new = text.components(separatedBy: ", ")
+        if !lastEnv.isEmpty { log("ENV changed: " + new.filter { !old.contains($0) }.prefix(12).map { String($0.prefix(110)) }.joined(separator: " | ")) }
+        lastEnv = text
+    }
+    /// The seed comes inside the app, so no shell touches the container.
+    static func seed(_ url: URL) {
+        cleanIfAsked()
+        guard drive, let res = Bundle.main.resourceURL?.appendingPathComponent("ld-seed"), FileManager.default.fileExists(atPath: res.path) else { return }
+        let dir = url.deletingLastPathComponent(); try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for f in ["development.store", "development.store-shm", "development.store-wal"] {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(f))
+            try? FileManager.default.copyItem(at: res.appendingPathComponent(f), to: dir.appendingPathComponent(f))
+        }
+        log("SEEDED exists=\(FileManager.default.fileExists(atPath: url.path))")
+    }
+    /// ATTIC_LD_CLEAN=1: empties this preview's own container data, then quits.
+    static func cleanIfAsked() {
+        guard preview, env["ATTIC_LD_CLEAN"] == "1" else { return }
+        let home = URL(fileURLWithPath: NSHomeDirectory())
+        guard home.path.contains("/Containers/com.taha.Attic.preview.") else { exit(3) }
+        let lib = home.appendingPathComponent("Library")
+        for d in ["Application Support", "Preferences", "Caches", "Saved Application State", "HTTPStorages"] {
+            let u = lib.appendingPathComponent(d)
+            for f in (try? FileManager.default.contentsOfDirectory(at: u, includingPropertiesForKeys: nil)) ?? [] { try? FileManager.default.removeItem(at: f) }
+        }
+        let left = (try? FileManager.default.contentsOfDirectory(atPath: lib.appendingPathComponent("Application Support").path)) ?? []
+        print("LD CLEAN left=\(left)"); exit(0)
+    }
+    @MainActor static func start(show: @escaping @MainActor () -> Void, go: @escaping @MainActor (PanelPage) -> Void, current: @escaping @MainActor () -> PanelPage, visible: @escaping @MainActor () -> Bool) {
+        guard drive else { return }
+        let lead = Double(env["ATTIC_LD_LEAD"] ?? "") ?? 5
+        let q = DispatchQueue(label: "ld.drive", qos: .userInteractive)
+        // Main-thread gaps, read from outside the main thread.
+        let w = Thread { 
+            while true {
+                let sent = now(); let s = DispatchSemaphore(value: 0)
+                DispatchQueue.main.async { s.signal() }
+                s.wait(); let gap = now() - sent
+                if gap >= 0.25 { log(String(format: "STALL start=%.3f dur=%.2f", sent, gap)) }
+                usleep(10_000)
+            }
+        }
+        w.qualityOfService = .userInteractive; w.start()
+        let t0 = now() + 3
+        func at(_ t: Double, _ f: @escaping @Sendable () -> Void) { q.asyncAfter(deadline: .now() + max(0, t - now()), execute: f) }
+        at(t0) { DispatchQueue.main.async { MainActor.assumeIsolated { show(); log("SHOWN visible=\(visible())") } } }
+        var plan: [(Double, PanelPage)] = []
+        let b = lead + 4
+        plan += [(b, .calendar), (b + 1.63, .notes), (b + 3.25, .canvas), (b + 4.87, .tasks)]
+        plan += [(b + 20, .calendar), (b + 21.63, .notes), (b + 23.25, .canvas), (b + 24.87, .tasks)]
+        for (i, step) in plan.enumerated() {
+            let name = "\(i)-\(step.1.rawValue)"
+            at(t0 + step.0) {
+                let posted = now()
+                log("POST \(name)")
+                DispatchQueue.main.async { MainActor.assumeIsolated {
+                    let late = now() - posted
+                    if i % 4 == 1 { dump("before-leave"); leaving = true; traced = 0 }
+                    go(step.1); page = step.1.rawValue
+                    log(String(format: "RUN %@ late=%.2f", name, late) + " page=\(current().rawValue) visible=\(visible()) heights=\(heights) ax=\(axReads)")
+                } }
+                q.asyncAfter(deadline: .now() + 1.5) { log("CHECK \(name) want=\(step.1.rawValue) got=\(page) \(page == step.1.rawValue ? "ok" : "LOST")") }
+            }
+        }
+        at(t0 + b + 40) {
+            DispatchQueue.main.async { MainActor.assumeIsolated { dump("end"); log("DONE heights=\(heights) ax=\(axReads) visible=\(visible())"); exit(0) } }
+        }
+    }
+}
+
+/// SCRATCH: passes one child through and counts its size and placement passes.
+struct LDCount: Layout {
+    let name: String
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let s = subviews.first?.sizeThatFits(proposal) ?? .zero
+        LD.size(name, proposal, s)
+        return s
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        LD.bump(name + ".place")
+        subviews.first?.place(at: bounds.origin, proposal: proposal)
+    }
+}
+
+struct LDMark: ViewModifier {
+    let name: String
+    func body(content: Content) -> some View {
+        let _ = LD.bump(name)
+        content
+    }
+}
+
+extension View {
+    @ViewBuilder func ldCount(_ name: String) -> some View { if LD.probe { LDCount(name: name) { self } } else { self } }
+    @ViewBuilder func ldMark(_ name: String) -> some View { if LD.probe { modifier(LDMark(name: name)) } else { self } }
 }

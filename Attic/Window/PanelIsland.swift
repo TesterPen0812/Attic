@@ -446,6 +446,7 @@ final class PanelIslandModel: ObservableObject {
     /// chat's, drawn whole over the island by its reach window.
     @Published private(set) var agentTapped: (page: PanelPage, id: UUID)?
 
+    func ldRequest(_ page: PanelPage) { requests.send(page) }
     func agentTap(_ page: PanelPage) { agentTapped = (page, UUID()) }
     /// The item under the pointer. Never switches.
     @Published private(set) var pointedItem: PanelIslandItem?
