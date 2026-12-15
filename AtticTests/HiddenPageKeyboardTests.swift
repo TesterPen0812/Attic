@@ -992,4 +992,146 @@ extension HiddenPageKeyboardTests {
         let tasksTabs = lap(agenda.rig, "loop-tasks", task: nil)
         print("CAL_FKA loop calendar_tabs=\(calendarTabs) tasks_tabs=\(tasksTabs)")
     }
+
+    // MARK: A hidden page parks out of the panel's tree (page-detach-30nov-brief.md, items 1 and 3)
+
+    /// Each page's kept host, taken while the page is shown (Tasks has none).
+    private func pageHosts(_ rig: Rig) -> [PanelPage: KeptContentHostingView] {
+        var found: [PanelPage: KeptContentHostingView] = [:]
+        for page in [PanelPage.notes, .calendar, .canvas] {
+            show(page.section, rig)
+            found[page] = views(KeptContentHostingView.self, in: rig.panel)
+                .first { PanelPageKeyboard.membership(of: $0) == .page(page) }
+            XCTAssertNotNil(found[page], "harness: \(page) shown has its kept host")
+        }
+        return found
+    }
+
+    /// PD-K1 (item 1): the hide gives the keyboard up before the page
+    /// parks, and the page is back in the panel before it takes the
+    /// keyboard again. Notes' editor holds the keyboard; Calendar shown and
+    /// settled, Notes is parked and nothing of it holds the keyboard
+    /// (parking never moves it: a page whose view still held it would
+    /// stay). Back on Notes, the editor holds it from inside the panel and
+    /// the first key lands.
+    func testPDK1AHiddenPageParksAfterItGaveUpTheKeyboardAndTakesItBackInThePanel() throws {
+        let rig = try makeRig()
+        defer { close(rig) }
+        let editor = try openNote(rig, [.text("Away title"), .text("Away body")])
+        XCTAssertTrue(rig.panel.makeFirstResponder(editor))
+        editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+        let host = try XCTUnwrap(KeptContentHostingView.enclosing(editor), "harness: the editor sits in Notes' host")
+        show(.calendar, rig, settle: 1.0)
+        XCTAssertTrue(host.window is KeptPageParkingWindow, "hidden and settled, Notes' host is parked")
+        XCTAssertTrue(editor.window is KeptPageParkingWindow, "hidden and settled, Notes' editor waits in the parking window")
+        XCTAssertFalse(PanelPageKeyboard.mayTakeKeyboard(editor), "parked, Notes' editor may not take the keyboard")
+        XCTAssertFalse(holds(rig.panel, host), "Notes hid with the keyboard in it")
+        show(.notes, rig, settle: 0.8)
+        XCTAssertTrue(host.window === rig.panel, "Notes' host is back in the panel")
+        XCTAssertTrue(holds(rig.panel, editor), "Notes took its editor's keyboard back in the window (responder \(responderName(rig.panel)))")
+        try press("Q", code: 12, rig)
+        XCTAssertTrue(editor.string.contains("Q"), "the first key after the switch reached the editor")
+    }
+
+    /// PD-K3 (round 2 ruling, the parked page's keyboard rule): for each
+    /// hosted page, hidden and parked in a window that is not an AtticPanel,
+    /// a view inside it may not take the keyboard, and its host is not in
+    /// use; once it is shown and has claimed, the same view may again. A view
+    /// outside any kept host answers as on the trunk.
+    func testPDK3AParkedPageMayNotTakeTheKeyboardWhateverWindowItIsIn() throws {
+        let rig = try makeRig()
+        defer { close(rig) }
+        let hosts = pageHosts(rig)
+        show(.tasks, rig, settle: 1.0)
+        for page in [PanelPage.notes, .calendar, .canvas] {
+            let host = try XCTUnwrap(hosts[page], "harness: \(page)'s host")
+            var leaf: NSView = host
+            while let next = leaf.subviews.first { leaf = next }
+            XCTAssertTrue(host.window is KeptPageParkingWindow, "\(page) hidden: its host is parked")
+            XCTAssertFalse(host.isInteractive, "\(page) parked: its host is not in use")
+            XCTAssertFalse(PanelPageKeyboard.mayTakeKeyboard(host), "\(page) parked: its host may not take the keyboard")
+            XCTAssertFalse(PanelPageKeyboard.mayTakeKeyboard(leaf), "\(page) parked: a view inside it (\(type(of: leaf))) may not take the keyboard")
+            show(page.section, rig, settle: 1.0)
+            XCTAssertTrue(host.window === rig.panel, "\(page) shown: its host is back in the panel")
+            XCTAssertTrue(host.isInteractive, "\(page) shown: its host is in use")
+            XCTAssertTrue(PanelPageKeyboard.mayTakeKeyboard(leaf), "\(page) shown: the same view may take the keyboard again")
+            show(.tasks, rig, settle: 1.0)
+        }
+        // Outside any kept host: a view of another window, a view in no window, the panel's own content.
+        let other = NSWindow(contentRect: CGRect(x: -9_000, y: -9_000, width: 20, height: 20), styleMask: [.borderless],
+                             backing: .buffered, defer: true)
+        other.isReleasedWhenClosed = false
+        defer { other.close() }
+        let inOther = NSView()
+        other.contentView?.addSubview(inOther)
+        XCTAssertTrue(PanelPageKeyboard.mayTakeKeyboard(inOther), "a view of another window answers yes, as on the trunk")
+        XCTAssertTrue(PanelPageKeyboard.mayTakeKeyboard(NSView()), "a view in no window and no kept host answers yes, as on the trunk")
+        XCTAssertTrue(PanelPageKeyboard.mayTakeKeyboard(try XCTUnwrap(rig.panel.contentView)),
+                      "the panel's content, in no page, answers yes, as on the trunk")
+    }
+
+    /// PD-K2 (item 3): with each page shown and every other page hidden
+    /// behind it, the hidden pages are parked; a click at the
+    /// page's centre lands on the shown page; Tab never enters a hidden one;
+    /// the window's accessibility tree holds no element of a hidden page.
+    func testPDK2WithEachPageShownTheHiddenOnesTakeNoClickTabOrRead() throws {
+        let rig = try makeRig()
+        defer { close(rig) }
+        let hosts = pageHosts(rig)
+        for shown in PanelPage.allCases {
+            show(shown.section, rig, settle: 1.0)
+            let hidden = hosts.filter { $0.key != shown }
+            for (page, host) in hidden {
+                XCTAssertTrue(host.window is KeptPageParkingWindow, "\(shown) shown: hidden \(page)'s host is parked")
+            }
+            if let host = hosts[shown] { XCTAssertTrue(host.window === rig.panel, "\(shown) shown: its host is in the panel") }
+            func inHidden(_ view: NSView) -> PanelPage? {
+                hidden.first { view === $0.value || view.isDescendant(of: $0.value) }?.key
+            }
+            // A click at the content's centre.
+            let content = try XCTUnwrap(rig.panel.contentView)
+            content.layoutSubtreeIfNeeded()
+            let centre = NSPoint(x: content.bounds.midX, y: content.bounds.midY)
+            let hit = content.hitTest(content.convert(centre, to: content.superview))
+            XCTAssertNotNil(hit, "\(shown) shown: a click at the centre lands")
+            if let hit {
+                XCTAssertNil(inHidden(hit), "\(shown) shown: a click landed on a hidden page")
+                if let host = hosts[shown] {
+                    XCTAssertTrue(hit === host || hit.isDescendant(of: host), "\(shown) shown: a click at the centre lands on it (\(type(of: hit)))")
+                }
+            }
+            // Tab, both ways.
+            rig.panel.makeFirstResponder(nil)
+            for step in 0..<24 {
+                if step < 12 { rig.panel.selectNextKeyView(nil) } else { rig.panel.selectPreviousKeyView(nil) }
+                if let responder = rig.panel.firstResponder as? NSView, let page = inHidden(responder) {
+                    XCTFail("\(shown) shown: Tab step \(step) entered hidden \(page)")
+                }
+            }
+            // Accessibility, from the panel's content down, as a client reads it
+            // (an assistive client on, as TasksTabHostTests turns it on).
+            let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+            NSApp.accessibilitySetValue(true, forAttribute: enhanced)
+            defer { NSApp.accessibilitySetValue(false, forAttribute: enhanced) }
+            _ = content.accessibilityChildren()
+            spin(0.5)
+            var seen = 0
+            var fromShown = 0
+            var queue: [Any] = [content]
+            while let element = queue.first, seen < 4000 {
+                queue.removeFirst()
+                seen += 1
+                if let view = element as? NSView, let page = inHidden(view) {
+                    XCTFail("\(shown) shown: the accessibility tree holds hidden \(page)'s \(type(of: view))")
+                    continue
+                }
+                if let view = element as? NSView, let host = hosts[shown], view === host || view.isDescendant(of: host) { fromShown += 1 }
+                queue.append(contentsOf: (element as AnyObject).accessibilityChildren?() ?? [])
+            }
+            print("PDK2 \(shown) accessibility elements walked=\(seen) shownHostViews=\(fromShown)")
+            XCTAssertGreaterThan(seen, 10, "harness: the panel's accessibility tree was walked")
+            if hosts[shown] != nil { XCTAssertGreaterThan(fromShown, 0, "harness: \(shown) shown is read") }
+        }
+        show(.tasks, rig)
+    }
 }

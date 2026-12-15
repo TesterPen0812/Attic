@@ -843,3 +843,264 @@ final class KeptContentHostTests: XCTestCase {
         XCTAssertEqual(GuardProbe.updatesOutsideGuard, 0, "every update inside the host ran inside the guard")
     }
 }
+
+// MARK: - Test L: a hidden page that leaves the root's tree is never told it left (page-detach round 2)
+
+/// The lead's round 2 ruling (page-detach-30nov-brief.md, "Round 2 ruling"):
+/// a page host that is out of use may leave the panel root's view tree, but
+/// SwiftUI must never be told the page went away. Its content's `.onAppear`,
+/// `.onDisappear` and `.task` run once when it is built and never again on a
+/// hide and a show, as when the page stayed in its slot on the trunk.
+@MainActor
+extension KeptContentHostTests {
+    final class LifeCounts {
+        var appear = 0, disappear = 0, task = 0
+        var all: [Int] { [appear, disappear, task] }
+    }
+
+    private struct LifeProbe: View {
+        let counts: LifeCounts
+        var body: some View {
+            Color.clear
+                .onAppear { counts.appear += 1 }
+                .onDisappear { counts.disappear += 1 }
+                .task { counts.task += 1 }
+        }
+    }
+
+    private final class LShown: ObservableObject {
+        @Published var page = true
+    }
+
+    /// The page host and a neighbour (the shown Tasks of the panel) in one
+    /// place; one is shown at a time.
+    private struct LPair: View {
+        @ObservedObject var shown: LShown
+        let counts: LifeCounts
+        let laysOutOnLeave: Bool
+        var body: some View {
+            ZStack {
+                KeptContentHost(drawn: shown.page, interactive: shown.page, claimsKeyboard: false,
+                                page: .notes, laysOutOnLeave: laysOutOnLeave) {
+                    LifeProbe(counts: counts)
+                }
+                KeptContentHost(drawn: !shown.page, interactive: !shown.page) { Color.clear }
+            }
+            .frame(width: 300, height: 200)
+        }
+    }
+
+    /// The panel's shape: an AppKit content view, the root host inside it.
+    final class LContentView: NSView {}
+
+    private func lHosts(_ view: NSView) -> [KeptContentHostingView] {
+        ((view as? KeptContentHostingView).map { [$0] } ?? []) + view.subviews.flatMap(lHosts)
+    }
+
+    /// Two main-actor turns: a task SwiftUI started before them has had
+    /// its turn.
+    private func lTwoTurns(_ name: String) {
+        let flag = LifeCounts()
+        Task { @MainActor in Task { @MainActor in flag.appear = 1 } }
+        waitForTestOperation(name) { flag.appear == 1 }
+    }
+
+    private func lifeCycle(laysOutOnLeave: Bool, file: StaticString = #filePath, line: UInt = #line) throws {
+        let label = "L laysOutOnLeave=\(laysOutOnLeave)"
+        let counts = LifeCounts()
+        let shown = LShown()
+        let window = NSWindow(contentRect: CGRect(x: -6_000, y: -6_000, width: 300, height: 200),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let content = LContentView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        let root = NSHostingView(rootView: LPair(shown: shown, counts: counts, laysOutOnLeave: laysOutOnLeave))
+        root.frame = content.bounds
+        root.autoresizingMask = [.width, .height]
+        content.addSubview(root)
+        window.contentView = content
+        window.orderFront(nil)
+        waitForTestOperation("\(label): the root's first pass makes its hosts", file: file, line: line) {
+            root.layoutSubtreeIfNeeded()
+            return lHosts(root).count == 2
+        }
+        let page = try XCTUnwrap(lHosts(root).first { PanelPageKeyboard.membership(of: $0) == .page(.notes) },
+                                 "harness: the page host is in the root", file: file, line: line)
+        let container = try XCTUnwrap(page.superview, "harness: the page host sits in its container", file: file, line: line)
+        let slot = try XCTUnwrap(container.superview, "harness: the container sits in its slot", file: file, line: line)
+        waitForTestOperation("\(label): the page's first appear and task", file: file, line: line) {
+            root.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            return counts.appear >= 1 && counts.task >= 1
+        }
+        lTwoTurns("\(label): the first show's turns")
+        let first = counts.all
+
+        shown.page = false
+        waitForTestOperation("\(label): the hidden page leaves its slot once settled", file: file, line: line) {
+            root.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            return container.superview !== slot
+        }
+        lTwoTurns("\(label): the hide's turns")
+        XCTAssertFalse(page.isDescendant(of: root), "\(label): hidden and settled, the page is out of the root's tree",
+                       file: file, line: line)
+        XCTAssertEqual(counts.all, first, "\(label): hidden and settled, [appear, disappear, task] ran no hook",
+                       file: file, line: line)
+
+        shown.page = true
+        waitForTestOperation("\(label): the page back in its slot and drawn", file: file, line: line) {
+            root.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            return container.superview === slot && page.window === window && page.isDrawn
+        }
+        lTwoTurns("\(label): the show's turns")
+        XCTAssertEqual(counts.all, first, "\(label): shown again, [appear, disappear, task] ran no hook",
+                       file: file, line: line)
+    }
+
+    /// Test L (round 2, red first): a page that takes its hide's turn
+    /// (Notes) and one that does not (Calendar, Draw).
+    func testLAHiddenPageThatLeavesTheRootsTreeRunsNoAppearDisappearOrTaskHook() throws {
+        try lifeCycle(laysOutOnLeave: true)
+        try lifeCycle(laysOutOnLeave: false)
+    }
+}
+
+// MARK: - The parking window (page-detach round 3)
+
+@MainActor
+extension KeptContentHostTests {
+    /// The parking window is never shown: it has no window-server window
+    /// (so no capture, Mission Control or window cycling sees it), even
+    /// when asked to order in; it never becomes key or main; it is in no
+    /// Window menu and not among the app's accessibility windows. It keeps
+    /// the served window's frame, scale and color space, and follows a
+    /// change of them and of its appearance (the window's or the app's)
+    /// while a page waits in it. (Both windows here are on no screen; a
+    /// move between displays of unlike scale is not covered.)
+    func testPWTheParkingWindowIsNeverShownAndKeepsTheServedWindowsBackingAndAppearance() throws {
+        let screen = try XCTUnwrap(NSScreen.main, "harness: a screen")
+        let served = NSWindow(contentRect: CGRect(x: screen.frame.midX, y: screen.frame.midY, width: 300, height: 200),
+                              styleMask: [.borderless], backing: .buffered, defer: true)
+        served.isReleasedWhenClosed = false
+        defer { served.close() }
+        let root = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        served.contentView = root
+        let slot = NSView(frame: root.bounds)
+        root.addSubview(slot)
+        let container = NSView(frame: slot.bounds)
+        slot.addSubview(container)
+        let berth = KeptPageParkingWindow.berth(serving: served, for: container, from: slot)
+        berth.addSubview(container)
+        defer { container.removeFromSuperview(); berth.leave() }
+        let parking = try XCTUnwrap(container.window as? KeptPageParkingWindow, "the container waits in a parking window")
+        XCTAssertTrue(parking.served === served)
+
+        parking.orderFront(nil)
+        parking.orderFrontRegardless()
+        parking.makeKeyAndOrderFront(nil)
+        parking.order(.above, relativeTo: 0)
+        XCTAssertFalse(parking.isVisible, "never ordered in")
+        XCTAssertLessThanOrEqual(parking.windowNumber, 0, "no window-server window: no capture, Mission Control or cycling")
+        XCTAssertFalse(parking.canBecomeKey)
+        XCTAssertFalse(parking.canBecomeMain)
+        XCTAssertFalse(parking.isKeyWindow)
+        XCTAssertTrue(parking.isExcludedFromWindowsMenu, "not in the Window menu")
+        XCTAssertTrue(parking.collectionBehavior.contains(.ignoresCycle), "not in window cycling")
+        XCTAssertTrue(parking.collectionBehavior.contains(.transient), "not in Mission Control")
+        let axWindows = NSApp.accessibilityWindows() ?? []
+        XCTAssertFalse(axWindows.contains { ($0 as AnyObject) === parking }, "not among the app's accessibility windows")
+
+        print("PW backing served scale=\(served.backingScaleFactor) space=\(served.colorSpace?.localizedName ?? "nil") screen=\(served.screen.map { NSStringFromRect($0.frame) } ?? "nil") | parking scale=\(parking.backingScaleFactor) space=\(parking.colorSpace?.localizedName ?? "nil") screen=\(parking.screen.map { NSStringFromRect($0.frame) } ?? "nil") | main scale=\(screen.backingScaleFactor)")
+        XCTAssertEqual(parking.backingScaleFactor, served.backingScaleFactor, "the served window's scale")
+        XCTAssertEqual(parking.colorSpace, served.colorSpace, "the served window's color space")
+        XCTAssertEqual(container.window?.backingScaleFactor, served.backingScaleFactor, "the parked view has the served window's scale")
+
+        // The served window takes another color space, and moves.
+        served.colorSpace = served.colorSpace == .sRGB ? .displayP3 : .sRGB
+        NotificationCenter.default.post(name: NSWindow.didChangeBackingPropertiesNotification, object: served)
+        XCTAssertEqual(parking.colorSpace, served.colorSpace, "follows a color space change")
+        served.setFrameOrigin(CGPoint(x: screen.frame.midX - 40, y: screen.frame.midY - 40))
+        NotificationCenter.default.post(name: NSWindow.didChangeScreenNotification, object: served)
+        XCTAssertEqual(parking.frame, served.frame, "follows a move")
+        XCTAssertEqual(parking.backingScaleFactor, served.backingScaleFactor, "keeps the scale after a move")
+
+        // Light and dark: the window's own appearance, then the app's.
+        func name(_ view: NSView) -> NSAppearance.Name? { view.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) }
+        let start = name(slot)
+        let flip: NSAppearance.Name = start == .darkAqua ? .aqua : .darkAqua
+        served.appearance = NSAppearance(named: flip)
+        XCTAssertEqual(name(slot), flip, "harness: the slot takes the window's appearance")
+        XCTAssertEqual(name(container), flip, "a parked view follows the window's appearance change")
+        served.appearance = nil
+        XCTAssertEqual(name(container), start, "and back")
+        let app = NSApp.appearance
+        defer { NSApp.appearance = app }
+        NSApp.appearance = NSAppearance(named: flip)
+        waitForTestOperation("the slot takes the app's appearance") { name(slot) == flip }
+        XCTAssertEqual(name(container), flip, "a parked view follows the app's appearance change")
+    }
+
+    /// A parked page does not outlive the window it was parked from: the
+    /// parking window lives as long as the window it serves, so when that
+    /// window goes (a pulled-out page's panel, a test's panel), the parking
+    /// window and every page parked in it go too. Pages kept alive past
+    /// their panel go on running their graphs with nobody showing them.
+    func testPWAParkedPageGoesWithTheWindowItWasParkedFrom() throws {
+        weak var weakServed: NSWindow?
+        weak var weakParking: NSWindow?
+        weak var weakContainer: NSView?
+        autoreleasepool {
+            let served = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.borderless],
+                                  backing: .buffered, defer: true)
+            served.isReleasedWhenClosed = false
+            let slot = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+            served.contentView = slot
+            let container = NSView(frame: slot.bounds)
+            slot.addSubview(container)
+            let berth = KeptPageParkingWindow.berth(serving: served, for: container, from: slot)
+            berth.addSubview(container)
+            weakServed = served
+            weakParking = container.window
+            weakContainer = container
+            XCTAssertTrue(container.window is KeptPageParkingWindow, "harness: the container is parked")
+        }
+        waitForTestOperation("the served window and its parking window are released") {
+            weakServed == nil && weakParking == nil && weakContainer == nil
+        }
+        XCTAssertNil(weakServed, "harness: the served window is gone")
+        XCTAssertNil(weakParking, "the parking window goes with the window it serves")
+        XCTAssertNil(weakContainer, "a page parked from a window that is gone does not live on")
+    }
+
+    /// Review S1: a parked page's view never becomes first responder of the
+    /// parking window. Page code that claims focus on a window move (the
+    /// failed task-note opening's Escape receiver, the callout icon, the
+    /// editor's focus restores) gets `false` while the page is parked, as it
+    /// would from the panel for a hidden page (`AtticPanel.makeFirstResponder`).
+    func testPWAParkedViewCannotBecomeFirstResponderOfTheParkingWindow() throws {
+        final class Focusable: NSView { override var acceptsFirstResponder: Bool { true } }
+        let served = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.borderless],
+                              backing: .buffered, defer: true)
+        served.isReleasedWhenClosed = false
+        defer { served.close() }
+        let slot = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        served.contentView = slot
+        let container = NSView(frame: slot.bounds)
+        let view = Focusable(frame: CGRect(x: 0, y: 0, width: 20, height: 20))
+        container.addSubview(view)
+        slot.addSubview(container)
+        let berth = KeptPageParkingWindow.berth(serving: served, for: container, from: slot)
+        berth.addSubview(container)
+        defer { container.removeFromSuperview(); berth.leave() }
+        let parking = try XCTUnwrap(view.window as? KeptPageParkingWindow, "harness: the view is parked")
+        XCTAssertFalse(parking.makeFirstResponder(view), "a parked view's claim on the keyboard is refused")
+        XCTAssertFalse(parking.firstResponder === view, "and it is not the parking window's first responder")
+        XCTAssertTrue(parking.makeFirstResponder(nil), "giving the keyboard up is still allowed")
+        XCTAssertFalse(parking.canBecomeKey)
+        XCTAssertFalse(parking.canBecomeMain)
+        slot.addSubview(container)
+        XCTAssertTrue(served.makeFirstResponder(view), "back in its window, the view may take the keyboard again")
+    }
+}

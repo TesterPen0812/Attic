@@ -52,14 +52,21 @@ enum PanelPageKeyboard {
         return PanelPage(rawValue: raw).map(PanelKeyboardMembership.page)
     }
 
-    /// Whether `view` may take the keyboard now: no page it is part of is
-    /// hidden in its panel, and no kept host above it is out of use. Views
-    /// outside an AtticPanel are not the panel's to refuse.
+    /// Whether `view` may take the keyboard now: no kept host above it is
+    /// out of use, and no page it is part of is hidden in its panel. A view
+    /// inside a kept host that is out of use may not take the keyboard,
+    /// whatever window it is in or none (a parked page sits in a window that
+    /// is not an AtticPanel: `KeptPageParkingWindow`). Only after that are
+    /// views outside an AtticPanel not the panel's to refuse.
     static func mayTakeKeyboard(_ view: NSView) -> Bool {
-        guard let panel = view.window as? AtticPanel else { return true }
         var current: NSView? = view
         while let candidate = current {
             if let host = candidate as? KeptContentHostingView, !host.isInteractive { return false }
+            current = candidate.superview
+        }
+        guard let panel = view.window as? AtticPanel else { return true }
+        current = view
+        while let candidate = current {
             if case .page(let page)? = membership(of: candidate), !panel.showsPage(page) { return false }
             current = candidate.superview
         }

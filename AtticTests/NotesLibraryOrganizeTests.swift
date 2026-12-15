@@ -366,6 +366,37 @@ final class NotesLibraryOrganizeTests: XCTestCase {
         inner.removeFromSuperview()
         XCTAssertNil(panel.notesSwipeTarget, "a page no longer in the window never gets the slot back")
     }
+
+    /// Review S2 (PR 101): a parked Notes page moves out of the panel and
+    /// back in one step with every editor in it. With an inner editor over
+    /// the page, the panel has no Notes swipe target while the page is
+    /// parked, and the inner editor has the slot again after the return,
+    /// with the page under it getting it back when the inner one leaves.
+    func testAParkedNotesPageGivesTheSlotBackToItsTopEditorOnReturn() {
+        let panel = AtticPanel(contentRect: CGRect(x: 0, y: 0, width: 332, height: 480),
+                               styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        let slot = NSView(frame: CGRect(x: 0, y: 0, width: 332, height: 480))
+        panel.contentView = slot
+        let container = NSView(frame: slot.bounds)
+        slot.addSubview(container)
+        let page = NotesPageSwipeView(isLibraryPresented: false) {}
+        let inner = NotesPageSwipeView(isLibraryPresented: false) {}
+        container.addSubview(page)
+        container.addSubview(inner)
+        XCTAssertTrue(panel.notesSwipeTarget === inner, "harness: the inner editor covers the page")
+        for round in 1...2 {
+            let berth = KeptPageParkingWindow.berth(serving: panel, for: container, from: slot)
+            berth.addSubview(container)
+            XCTAssertNil(panel.notesSwipeTarget, "round \(round): no Notes swipe target while Notes is parked")
+            slot.addSubview(container)
+            berth.leave()
+            XCTAssertTrue(panel.notesSwipeTarget === inner, "round \(round): back, the top editor has the slot")
+        }
+        inner.removeFromSuperview()
+        XCTAssertTrue(panel.notesSwipeTarget === page, "the page under it gets the slot back when the inner one leaves")
+        page.removeFromSuperview()
+        XCTAssertNil(panel.notesSwipeTarget)
+    }
     #endif
 
     // MARK: Derived summaries on a large library
