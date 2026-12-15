@@ -239,4 +239,125 @@ final class NoteAttachmentFrameTests: XCTestCase {
         settle(engine, reopened)
         assertInPlace(engine, reopened, "old page closed")
     }
+
+    // MARK: N-26 diagnosis
+
+    private func turn(_ seconds: TimeInterval = 0.05) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+
+    private func small(height: CGFloat, below: Int = 0) -> (NoteEditorEngine, NoteEditorTextView) {
+        var blocks: [NoteBlock] = [.text("Walks")]
+        for index in 0..<below { blocks.append(.text("Line \(index) above the table.")) }
+        blocks.append(.text("Distances are rough."))
+        let engine = NoteEditorEngine(noteID: UUID(), document: NoteDocument(blocks: blocks))
+        engines.append(engine)
+        let (scrollView, textView) = engine.makeView()
+        scrollView.frame = NSRect(x: 0, y: 0, width: 320, height: height)
+        textView.textContainerInset = NSSize(width: 28, height: 0)
+        let window = NSWindow(contentRect: scrollView.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = scrollView
+        windows.append(window)
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(textView)
+        textView.setSelectedRange(NSRange(location: engine.textStorage.length, length: 0))
+        turn(0.2)
+        return (engine, textView)
+    }
+
+    /// nil when the table is drawn where its text is, or not in view at all.
+    @discardableResult
+    private func probe(_ engine: NoteEditorEngine, _ textView: NoteEditorTextView, _ step: String) -> String? {
+        guard let attachment = try? table(engine), let range = engine.range(ofTable: attachment),
+              let layout = textView.textLayoutManager, let view = attachment.hostedView else { print("N26 \(step): no table"); return "no view" }
+        let target = engine.textRange(for: range)!
+        let viewport = layout.textViewportLayoutController.viewportRange
+        let inViewport = viewport?.intersects(target) == true
+        let visible = textView.visibleRect
+        let text = engine.attachmentFrame(at: range.location)
+        let shows = text.map { $0.intersects(visible) } ?? false
+        let hosted = view.window === textView.window && view.isDescendant(of: textView) && !view.isHiddenOrHasHiddenAncestor
+        let at = hosted ? view.convert(view.bounds, to: textView) : .null
+        let lost = shows && (!hosted || abs(at.minY - (text?.minY ?? 0)) > 1)
+        print("N26 \(step): lost=\(lost) hosted=\(hosted) parked=\(view.isParked) inViewport=\(inViewport) shows=\(shows) superview=\(view.superview.map { String(describing: type(of: $0)) } ?? "nil") text=\(text.map(NSStringFromRect) ?? "nil") view=\(hosted ? NSStringFromRect(at) : "-") visible=\(NSStringFromRect(visible)) focused=\(view.isFocused) responder=\(textView.window?.firstResponder.map { String(describing: type(of: $0)) } ?? "nil")")
+        return lost ? "\(step): hosted=\(hosted) parked=\(view.isParked)" : nil
+    }
+
+    private func typeBelow(_ engine: NoteEditorEngine, _ textView: NoteEditorTextView, _ tag: String) -> [String] {
+        var lost: [String] = []
+        for (index, character) in "Costs are split four ways.".enumerated() {
+            textView.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0))
+            turn(0.03)
+            if let problem = probe(engine, textView, "\(tag) typed \(index)") { lost.append(problem) }
+        }
+        for index in 0..<3 {
+            textView.insertNewline(nil)
+            turn(0.03)
+            if let problem = probe(engine, textView, "\(tag) return \(index)") { lost.append(problem) }
+        }
+        return lost
+    }
+
+    private func run(height: CGFloat, above: Int, rows: Int, long: Bool, tag: String) throws -> [String] {
+        let (engine, textView) = small(height: height, below: above)
+        XCTAssertTrue(engine.insertTable())
+        turn(0.2)
+        var lost: [String] = []
+        if let problem = probe(engine, textView, "\(tag) inserted") { lost.append(problem) }
+        let view = try table(engine).tableView
+        for cell in 0..<(4 + rows * 2) {
+            let text = long ? "Brough of Birsay and back" : "ab"
+            for character in text {
+                view.editor.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0))
+                turn(0.01)
+            }
+            if let problem = probe(engine, textView, "\(tag) cell \(cell)") { lost.append(problem) }
+            view.tab(backward: false)
+            turn(0.02)
+            if let problem = probe(engine, textView, "\(tag) tab \(cell)") { lost.append(problem) }
+        }
+        print("N26 \(tag) LEAVE")
+        engine.leaveTable(try table(engine), toward: .down, x: nil)
+        turn(0.1)
+        if let problem = probe(engine, textView, "\(tag) left") { lost.append(problem) }
+        lost += typeBelow(engine, textView, tag)
+        turn(0.5)
+        if let problem = probe(engine, textView, "\(tag) end") { lost.append(problem) }
+        return lost
+    }
+
+    func testN26ShortCellsTallWindow() throws { XCTAssertEqual(try run(height: 700, above: 0, rows: 1, long: false, tag: "A"), []) }
+    func testN26LongCellsTallWindow() throws { XCTAssertEqual(try run(height: 700, above: 0, rows: 1, long: true, tag: "B"), []) }
+    func testN26LongCellsShortWindow() throws { XCTAssertEqual(try run(height: 300, above: 4, rows: 2, long: true, tag: "C"), []) }
+    func testN26LongCellsMiddleWindow() throws { XCTAssertEqual(try run(height: 460, above: 8, rows: 4, long: true, tag: "D"), []) }
+
+    func testN26NeverFocused() throws {
+        let (engine, textView) = small(height: 460, below: 2)
+        XCTAssertTrue(engine.insertTable(NoteTable(texts: [["Walk", "Distance"], ["Brough of Birsay", "9 km"], ["Yesnaby", "6 km"]]),
+                                         replacing: textView.selectedRange(), name: "Insert Table", entering: false))
+        textView.setSelectedRange(NSRange(location: engine.textStorage.length, length: 0))
+        turn(0.2)
+        probe(engine, textView, "E inserted")
+        XCTAssertEqual(typeBelow(engine, textView, "E"), [])
+    }
+
+    /// The table parked (out of view with a cell's keyboard), then left.
+    func testN26ParkedThenLeft() throws {
+        let (engine, textView) = small(height: 300, below: 2)
+        XCTAssertTrue(engine.insertTable())
+        turn(0.2)
+        let view = try table(engine).tableView
+        for index in 0..<40 { engine.textStorage.append(NSAttributedString(string: "\nFiller \(index)", attributes: engine.style.bodyAttributes)) }
+        turn(0.2)
+        probe(engine, textView, "F filled")
+        scroll(textView, to: 600); turn(0.2)
+        probe(engine, textView, "F away")
+        scroll(textView, to: 0); turn(0.2)
+        XCTAssertNil(probe(engine, textView, "F back"))
+        print("N26 F LEAVE parked=\(view.isParked)")
+        engine.leaveTable(try table(engine), toward: .down, x: nil)
+        turn(0.2)
+        XCTAssertNil(probe(engine, textView, "F left"))
+        XCTAssertEqual(typeBelow(engine, textView, "F"), [])
+    }
 }

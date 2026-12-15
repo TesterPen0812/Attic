@@ -259,7 +259,10 @@ final class NoteTableViewProvider: NSTextAttachmentViewProvider {
     override func loadView() {
         guard let table = textAttachment as? NoteTableAttachment else { return super.loadView() }
         view = MainActor.assumeIsolated { table.tableView }
+        print("N26 PROVIDER loadView \(Unmanaged.passUnretained(self).toOpaque())")
     }
+
+    deinit { print("N26 PROVIDER deinit \(Unmanaged.passUnretained(self).toOpaque())") }
 
     override func attachmentBounds(for attributes: [NSAttributedString.Key: Any], location: any NSTextLocation,
                                    textContainer: NSTextContainer?, proposedLineFragment: CGRect,

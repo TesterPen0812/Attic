@@ -258,6 +258,9 @@ final class NoteTableView: NSView {
     }
 
     override func viewWillMove(toSuperview newSuperview: NSView?) {
+        let stack = Thread.callStackSymbols.dropFirst(1).prefix(14).map { line in
+            String(line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true).last ?? "").prefix(90) }
+        print("N26 MOVE to=\(newSuperview.map { "\(type(of: $0))@\(Unmanaged.passUnretained($0).toOpaque())" } ?? "nil") from=\(superview.map { "\(type(of: $0))@\(Unmanaged.passUnretained($0).toOpaque())" } ?? "nil") parked=\(isParked) focused=\(isFocused) || \(stack.joined(separator: " | "))")
         // TextKit hosting it again ends a parking.
         if newSuperview != nil, newSuperview !== engine?.textView { isParked = false }
         super.viewWillMove(toSuperview: newSuperview)

@@ -1191,6 +1191,37 @@ final class PanelIntegrationTests: XCTestCase {
         XCTAssertTrue(window.firstResponder === responder, "late focus restoration cannot focus hidden Notes")
     }
 
+    func testN40WhoHasTheKeyboardInTheLibrary() async throws {
+        let panel = try makePanel()
+        let (id, _) = try panel.notes.createDocumentNote(id: UUID(), document: NoteDocument(blocks: [.text("One"), .text("Body")])).get()
+        _ = try panel.notes.createDocumentNote(id: UUID(), document: NoteDocument(blocks: [.text("Two")])).get()
+        var keys: NotesLibraryKeys?
+        NotesLibraryView.lifetimeProbe = { keys = $0 }
+        defer { NotesLibraryView.lifetimeProbe = nil }
+        await panel.noteDraft.pages.startAndWait()
+        XCTAssertTrue(panel.noteDraft.pages.open(noteID: id))
+        panel.noteDraft.pages.dismissLibrary()
+        XCTAssertEqual(panel.monitor.revealProgrammatically(section: .notes, takesKeyboard: true), .shown)
+        spin(0.6)
+        let window = panel.controller.panelForTesting
+        func say(_ step: String) {
+            print("N40 \(step): key=\(window.isKeyWindow) fka=\(NSApp.isFullKeyboardAccessEnabled) fr=\(window.firstResponder.map { String(describing: type(of: $0)) } ?? "nil") selection=\(panel.noteDraft.pages.librarySelectionID == id) library=\(panel.noteDraft.pages.isLibraryPresented) keysWindow=\(keys?.window === window)")
+        }
+        say("opened")
+        let editor = try XCTUnwrap(panel.noteDraft.pages.active?.engine.textView)
+        window.makeFirstResponder(editor)
+        say("typing")
+        XCTAssertTrue(panel.noteDraft.pages.showLibrary())
+        for step in 0..<12 { spin(0.05); say("library \(step)") }
+        panel.noteDraft.pages.dismissLibrary()
+        spin(0.6); say("back")
+        window.makeFirstResponder(nil)
+        XCTAssertTrue(panel.noteDraft.pages.showLibrary())
+        spin(0.6); say("library from no one")
+        followupSwitch(panel, to: .tasks); say("tasks")
+        followupSwitch(panel, to: .notes); say("library after a page switch")
+    }
+
     func testFollowupHiddenNotesLibraryReleasesItsNativeKeyboardMonitor() async throws {
         var keys: NotesLibraryKeys?
         NotesLibraryView.lifetimeProbe = { keys = $0 }
