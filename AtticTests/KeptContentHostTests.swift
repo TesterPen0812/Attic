@@ -1066,7 +1066,9 @@ extension KeptContentHostTests {
             weakContainer = container
             XCTAssertTrue(container.window is KeptPageParkingWindow, "harness: the container is parked")
         }
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        waitForTestOperation("the served window and its parking window are released") {
+            weakServed == nil && weakParking == nil && weakContainer == nil
+        }
         XCTAssertNil(weakServed, "harness: the served window is gone")
         XCTAssertNil(weakParking, "the parking window goes with the window it serves")
         XCTAssertNil(weakContainer, "a page parked from a window that is gone does not live on")
