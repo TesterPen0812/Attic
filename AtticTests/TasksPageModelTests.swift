@@ -1232,3 +1232,432 @@ final class TasksPageModelTests: XCTestCase {
         XCTAssertEqual(published(model.doneSearchInput), [], "TasksDoneSearchInput: " + message)
     }
 }
+
+
+/// Board id toast-undo-obsolete-step (design ops/design/toast-undo-step.md):
+/// an Undo offer undoes exactly the step it names, or nothing, and says so.
+/// Labels give each test's behaviour on the trunk (1957b5c5).
+@MainActor
+final class ToastUndoExactStepTests: XCTestCase {
+    private let clock = MutableNow(Date(timeIntervalSince1970: 1_790_000_000))
+    private var gate: PersistenceGate!
+    private var container: ModelContainer!
+    private var store: TaskStore!
+    private var library: AtticLibrary!
+    private var toasts: PanelToastCenter!
+    private var model: TasksPageModel!
+
+    override func setUp() async throws {
+        gate = PersistenceGate()
+        container = try PersistenceController.makeContainer(inMemory: true)
+    }
+
+    override func tearDown() {
+        model = nil; toasts = nil; library = nil; store = nil; container = nil; gate = nil
+    }
+
+    /// Starts the page on the container (after any seeded rows).
+    private func start() {
+        let gate = gate!
+        store = TaskStore(container: container, now: { [clock] in clock.value }, persist: { try gate.save($0) })
+        library = AtticLibrary(tasks: store, now: { [clock] in clock.value })
+        toasts = PanelToastCenter()
+        toasts.holdDuration = 3_600
+        model = TasksPageModel(library: library, toasts: toasts)
+    }
+
+    private func add(_ text: String) throws -> UUID {
+        model.select(tab: .now)
+        model.addBar.text = text
+        return try XCTUnwrap(model.submitAddBar())
+    }
+
+    /// R: A's title; S: B's priority, with its toast.
+    private func twoSteps(a: UUID, b: UUID) throws -> (r: UUID, s: UUID) {
+        XCTAssertTrue(library.updateTask(a, title: "A2").isApplied)
+        let r = try XCTUnwrap(library.undo.undoStepID(in: .tasks))
+        XCTAssertTrue(model.setPriority(.high, for: [b]).isApplied)
+        let s = try XCTUnwrap(library.undo.undoStepID(in: .tasks))
+        XCTAssertNotEqual(r, s)
+        XCTAssertEqual(toasts.current?.actionTitle, "Undo")
+        return (r, s)
+    }
+
+    /// B deleted elsewhere: its writing page's history, not the Tasks one.
+    private func deleteElsewhere(_ id: UUID) {
+        XCTAssertTrue(library.deleteListedTasks([id], in: .taskWorkspace(id)).isApplied)
+    }
+
+    private func rows(_ id: UUID) throws -> [TaskItem] {
+        try ModelContext(container).fetch(FetchDescriptor<TaskItem>(predicate: #Predicate { $0.id == id }))
+            .sorted { $0.updatedAt < $1.updatedAt }
+    }
+
+    private struct RowState: Equatable {
+        let title: String, priority: TaskPriority, deleted: Bool
+    }
+
+    private func states(_ id: UUID) throws -> [RowState] {
+        try rows(id).map { RowState(title: $0.title, priority: $0.priority, deleted: $0.deletedAt != nil) }
+    }
+
+    /// Asserts R is still applied, S is not on the redo stack, and ⌘Z / ⇧⌘Z
+    /// then work on R.
+    private func assertOlderStepIntact(a: UUID, r: UUID, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(store.task(withID: a)?.title, "A2", "the older, unrelated step is still applied", file: file, line: line)
+        XCTAssertEqual(library.undo.undoStepID(in: .tasks), r, file: file, line: line)
+        XCTAssertFalse(library.undo.canRedo(in: .tasks), "nothing was undone", file: file, line: line)
+        toasts.dismiss()
+        XCTAssertTrue(model.undo().isApplied, file: file, line: line)
+        XCTAssertEqual(store.task(withID: a)?.title, "A", file: file, line: line)
+        XCTAssertTrue(model.redo().isApplied, file: file, line: line)
+        XCTAssertEqual(store.task(withID: a)?.title, "A2", file: file, line: line)
+    }
+
+    // MARK: Tasks toast
+
+    /// Test 1 · trunk: RED (the press undoes R).
+    func testToastUndoOfDeletedTaskLeavesOlderStepApplied() throws {
+        start()
+        let a = try add("A"), b = try add("B")
+        let (r, _) = try twoSteps(a: a, b: b)
+        deleteElsewhere(b)
+        XCTAssertEqual(toasts.current?.actionTitle, "Undo", "the Tasks history did not change, so the offer stays")
+        let outcome = toasts.performAction()
+        XCTAssertEqual(outcome.failure?.canRetry, false, "a gone step is said, without Retry")
+        XCTAssertEqual(toasts.current?.isFailure, true)
+        assertOlderStepIntact(a: a, r: r)
+    }
+
+    /// Test 4 · trunk: RED (a stale press returns .applied and says nothing).
+    func testStalePressTellsAndChangesNothing() throws {
+        start()
+        let a = try add("A"), b = try add("B")
+        let (_, s) = try twoSteps(a: a, b: b)
+        // N, recorded while the toast is still up (its watch runs a turn later).
+        XCTAssertTrue(library.updateTask(a, title: "A3").isApplied)
+        let n = try XCTUnwrap(library.undo.undoStepID(in: .tasks))
+        let outcome = toasts.performAction()
+        XCTAssertEqual(outcome.failure, CommandFailure("Can’t undo: a newer change came after it.", canRetry: false))
+        XCTAssertEqual(library.undo.undoStepID(in: .tasks), n)
+        XCTAssertEqual(store.task(withID: a)?.title, "A3")
+        XCTAssertEqual(store.task(withID: b)?.priority, .high, "S is still applied")
+        XCTAssertTrue(library.undo(in: .tasks).isApplied)
+        XCTAssertEqual(library.undo.undoStepID(in: .tasks), s)
+    }
+
+    /// Test 5 · trunk: green guard (⌘Z got there first; the press is quiet).
+    func testPressAfterUndoIsQuiet() throws {
+        start()
+        let a = try add("A"), b = try add("B")
+        _ = try twoSteps(a: a, b: b)
+        XCTAssertTrue(library.undo(in: .tasks).isApplied)
+        XCTAssertEqual(store.task(withID: b)?.priority, TaskPriority.none)
+        XCTAssertEqual(toasts.performAction(), .applied)
+        XCTAssertNil(toasts.current)
+        XCTAssertEqual(store.task(withID: a)?.title, "A2", "R untouched")
+        XCTAssertTrue(library.undo.canRedo(in: .tasks))
+        XCTAssertTrue(model.redo().isApplied)
+        XCTAssertEqual(store.task(withID: b)?.priority, .high, "⇧⌘Z redoes S")
+    }
+
+    /// Test 8 · trunk: green guard (a failed save keeps everything; Retry works).
+    func testFailedSaveRollsBackAndRetries() throws {
+        start()
+        let a = try add("A"), b = try add("B")
+        let (r, s) = try twoSteps(a: a, b: b)
+        let before = try states(b)
+        gate.shouldFail = true
+        XCTAssertEqual(toasts.performAction().failure?.canRetry, true)
+        XCTAssertEqual(toasts.current?.actionTitle, "Retry")
+        XCTAssertEqual(try states(b), before, "the failed save rolled back")
+        XCTAssertEqual(library.undo.undoStepID(in: .tasks), s)
+        XCTAssertFalse(library.undo.canRedo(in: .tasks))
+        gate.shouldFail = false
+        XCTAssertEqual(toasts.performAction(), .applied)
+        XCTAssertEqual(store.task(withID: b)?.priority, TaskPriority.none)
+        XCTAssertEqual(store.task(withID: a)?.title, "A2")
+        XCTAssertEqual(library.undo.undoStepID(in: .tasks), r)
+        XCTAssertTrue(model.redo().isApplied)
+        XCTAssertEqual(store.task(withID: b)?.priority, .high)
+    }
+
+    /// Test 8, red variant · trunk: RED (Retry after B went loops into R).
+    func testRetryAfterTheTaskWentLeavesOlderStepApplied() throws {
+        start()
+        let a = try add("A"), b = try add("B")
+        let (r, _) = try twoSteps(a: a, b: b)
+        gate.shouldFail = true
+        XCTAssertEqual(toasts.performAction().failure?.canRetry, true)
+        gate.shouldFail = false
+        deleteElsewhere(b)
+        XCTAssertEqual(toasts.performAction().failure?.canRetry, false)
+        assertOlderStepIntact(a: a, r: r)
+    }
+
+    /// Test 10 · trunk: green guard (⌘Z with no toast keeps the documented skip).
+    func testCmdZWithoutToastStillSkipsObsolete() throws {
+        start()
+        let a = try add("A"), b = try add("B")
+        _ = try twoSteps(a: a, b: b)
+        toasts.dismiss()
+        deleteElsewhere(b)
+        XCTAssertTrue(model.undo().isApplied)
+        XCTAssertEqual(store.task(withID: a)?.title, "A", "⌘Z drops the gone step and undoes the one before it")
+    }
+
+    // MARK: Two physical replicas of B
+
+    private func seedReplicas() throws -> (a: UUID, b: UUID) {
+        let seed = ModelContext(container)
+        let a = TaskItem(title: "A"), b = UUID()
+        seed.insert(a)
+        seed.insert(TaskItem(id: b, title: "B", updatedAt: Date(timeIntervalSince1970: 100)))
+        seed.insert(TaskItem(id: b, title: "B", updatedAt: Date(timeIntervalSince1970: 200)))
+        try seed.save()
+        start()
+        XCTAssertNotNil(store.task(withID: b))
+        return (a.id, b)
+    }
+
+    /// Test 7a · trunk: RED. Both replicas deleted through the library.
+    func testReplicasBothDeletedElsewhere() throws {
+        let (a, b) = try seedReplicas()
+        let (r, _) = try twoSteps(a: a, b: b)
+        deleteElsewhere(b)
+        let before = try states(b)
+        XCTAssertEqual(toasts.performAction().failure?.canRetry, false)
+        XCTAssertEqual(try states(b), before, "no replica revived or changed")
+        XCTAssertEqual(try rows(b).count, 2)
+        assertOlderStepIntact(a: a, r: r)
+    }
+
+    /// Test 7b · trunk: RED. Only the newest replica is deleted (as another
+    /// Mac's delete arriving for one row).
+    func testOnlyNewestReplicaDeletedElsewhere() throws {
+        let (a, b) = try seedReplicas()
+        let (r, _) = try twoSteps(a: a, b: b)
+        let other = ModelContext(container)
+        let newest = try XCTUnwrap(try other.fetch(FetchDescriptor<TaskItem>(predicate: #Predicate { $0.id == b }))
+            .max { $0.updatedAt < $1.updatedAt })
+        newest.updatedAt = clock.value.addingTimeInterval(3_600)
+        newest.deletedAt = clock.value
+        try other.save()
+        store.refresh()
+        XCTAssertNil(store.task(withID: b), "the canonical replica is deleted")
+        let before = try states(b)
+        XCTAssertNotEqual(toasts.performAction(), .applied)
+        XCTAssertEqual(try states(b), before, "the press made the replicas no more divergent")
+        assertOlderStepIntact(a: a, r: r)
+    }
+
+    /// Test 7c · trunk: green guard. B live: the press undoes S on every replica.
+    func testReplicasLiveUndoRestoresEveryRow() throws {
+        let (a, b) = try seedReplicas()
+        let (r, _) = try twoSteps(a: a, b: b)
+        XCTAssertTrue(try rows(b).allSatisfy { $0.priority == .high })
+        XCTAssertEqual(toasts.performAction(), .applied)
+        XCTAssertTrue(try rows(b).allSatisfy { $0.priority == TaskPriority.none }, "every physical replica")
+        XCTAssertEqual(store.task(withID: a)?.title, "A2")
+        XCTAssertEqual(library.undo.undoStepID(in: .tasks), r)
+    }
+
+    // MARK: Other offers on the route (test 9)
+
+    private final class Calls { var r = 0 }
+
+    private func syntheticSteps(on route: UndoRoute, in history: UndoHistoryID) -> (calls: Calls, s: UUID) {
+        let calls = Calls()
+        route.record(UndoStep(name: "R", undoOutcome: { calls.r += 1; return .applied }, redoOutcome: { .applied }), in: history)
+        let s = UndoStep(name: "S", undoOutcome: { .obsolete }, redoOutcome: { .applied })
+        route.record(s, in: history)
+        return (calls, s.id)
+    }
+
+    /// Test 2 · trunk: compile-only (new API). The exact form never calls
+    /// the step below, and says where the step stands.
+    func testExactUndoNeverCallsTheStepBelow() {
+        let route = UndoRoute()
+        let (calls, s) = syntheticSteps(on: route, in: .tasks)
+        XCTAssertEqual(route.undoStep(in: .tasks, exactly: s), .gone)
+        XCTAssertEqual(calls.r, 0)
+        XCTAssertEqual(route.undoCount(in: .tasks), 1, "only S left")
+        XCTAssertFalse(route.canRedo(in: .tasks))
+        let r = try! XCTUnwrap(route.undoStepID(in: .tasks))
+        route.record(UndoStep(name: "N", undo: { true }, redo: { true }), in: .tasks)
+        XCTAssertEqual(route.undoStep(in: .tasks, exactly: r), .notNext)
+        XCTAssertEqual(calls.r, 0)
+        XCTAssertTrue(route.undo(in: .tasks))
+        XCTAssertEqual(route.undoStep(in: .tasks, exactly: r), .applied)
+        XCTAssertEqual(calls.r, 1)
+        XCTAssertEqual(route.undoStep(in: .tasks, exactly: r), .alreadyUndone)
+        XCTAssertEqual(calls.r, 1)
+    }
+
+    /// Test 3 · trunk: compile-only. The async form stops after its own
+    /// replay step.
+    func testExactReplayStopsAfterNamedStep() async {
+        let route = UndoRoute()
+        let calls = Calls()
+        var r = UndoStep(name: "R", undoOutcome: { .failed }, redoOutcome: { .applied })
+        r.replay = { _, commit in calls.r += 1; try? commit(); return .applied }
+        route.record(r, in: .calendar)
+        var s = UndoStep(name: "S", undoOutcome: { .failed }, redoOutcome: { .applied })
+        s.replay = { _, _ in .obsolete }
+        route.record(s, in: .calendar)
+        XCTAssertEqual(route.undoStep(in: .calendar, exactly: s.id), .refused, "the sync form refuses a replay step")
+        let outcome = await route.replay(in: .calendar, exactly: s.id)
+        XCTAssertEqual(outcome, .gone)
+        XCTAssertEqual(calls.r, 0)
+        XCTAssertEqual(route.undoStepID(in: .calendar), r.id)
+    }
+
+    /// Test 6 · trunk: compile-only. The toast names the step its own
+    /// command recorded; a command that recorded none offers no Undo.
+    func testToastNamesItsCommandsRecordedStep() throws {
+        start()
+        let a = try add("A"), b = try add("B")
+        let (value, step) = library.undo.recordingStep(in: .tasks) { library.updateTask(a, title: "A2") }
+        XCTAssertTrue(value.isApplied)
+        XCTAssertEqual(step, library.undo.undoStepID(in: .tasks))
+        let (_, none) = library.undo.recordingStep(in: .tasks) { library.updateTask(a, title: "A2") }
+        XCTAssertNil(none, "nothing changed, nothing recorded")
+        XCTAssertTrue(model.setPriority(.high, for: [b]).isApplied)
+        XCTAssertEqual(toasts.current?.actionTitle, "Undo")
+        XCTAssertEqual(toasts.performAction(), .applied)
+        XCTAssertEqual(store.task(withID: b)?.priority, TaskPriority.none)
+        XCTAssertEqual(store.task(withID: a)?.title, "A2", "the toast undid its own step only")
+    }
+
+    /// ⌘Z while the page's toast offers Undo is the toast's Undo; under
+    /// its failure message ⌘Z is the history's again.
+    func testCmdZFollowsTheOfferOnlyWhileItOffersUndo() throws {
+        start()
+        let a = try add("A"), b = try add("B")
+        let (r, _) = try twoSteps(a: a, b: b)
+        deleteElsewhere(b)
+        XCTAssertEqual(model.undo().failure?.canRetry, false, "⌘Z on the offer: the gone step, nothing below it")
+        XCTAssertEqual(store.task(withID: a)?.title, "A2")
+        XCTAssertEqual(toasts.current?.isFailure, true)
+        XCTAssertEqual(toasts.current?.answersUndoKey, false, "OK never takes ⌘Z")
+        XCTAssertEqual(library.undo.undoStepID(in: .tasks), r)
+        XCTAssertTrue(model.undo().isApplied, "⌘Z under the failure message is the history's")
+        XCTAssertEqual(store.task(withID: a)?.title, "A")
+    }
+
+    /// Test 9, `undoLatest` (Task note, panel and purge toasts) · trunk: RED.
+    func testUndoLatestStopsAtItsStep() async {
+        let route = UndoRoute()
+        let history = WorkspaceHistory(route: route, historyID: .note(UUID()))
+        let (calls, s) = syntheticSteps(on: route, in: history.historyID)
+        let outcome = await history.undoLatest(stepID: s)
+        XCTAssertNotEqual(outcome, .applied)
+        XCTAssertEqual(calls.r, 0, "the step below the named one is never called")
+        XCTAssertEqual(route.undoCount(in: history.historyID), 1)
+    }
+
+    /// Test 9, Notes' delete toast · trunk: RED.
+    func testNotesDeleteToastStopsAtItsStep() async throws {
+        let notes = try makeTestNoteStore(attachmentFileStore: makeTestAttachmentFileStore())
+        let controller = NotesPageController(store: notes, journal: NoteDraftJournal(directory: ownedTemporaryDirectory(prefix: "ToastExact")),
+                                             saveDelay: .seconds(60))
+        await controller.startAndWait()
+        let (calls, s) = syntheticSteps(on: controller.undoRoute, in: .notesLibrary)
+        let undone = await controller.undoLibraryDurably(expectedStepID: s)
+        XCTAssertFalse(undone)
+        XCTAssertEqual(calls.r, 0)
+        XCTAssertEqual(controller.undoRoute.undoCount(in: .notesLibrary), 1)
+    }
+
+    /// Review of PR 100 (14 Dec): a tick still waiting to save does not
+    /// save, and then the toast's Undo is pressed. ⌘Z's guard (a failed tick
+    /// must not let ⌘Z reach an older step) must not swallow the toast's
+    /// exact Undo: the press undoes its step, or the toast says it could
+    /// not. It never closes having done nothing.
+    func testToastUndoAfterAWaitingTickFailsUndoesOrSaysWhy() throws {
+        start()
+        let x = try add("X")
+        let y = try add("Y")
+        XCTAssertTrue(model.delete([x]).isApplied)
+        XCTAssertEqual(toasts.current?.actionTitle, "Undo")
+        var settled: CommandOutcome?
+        model.completeAcknowledged(y) { settled = $0 }
+        gate.shouldFail = true
+        toasts.performAction()
+        XCTAssertEqual(settled.map(\.isApplied), false, "the waiting tick did not save")
+        XCTAssertNil(store.record(withID: x), "nothing could save, so X is still deleted")
+        XCTAssertEqual(toasts.current?.isFailure, true, "the toast says the Undo did not happen; it does not just close")
+
+        gate.shouldFail = false
+        if toasts.current?.isFailure == true { toasts.dismiss() }
+        XCTAssertTrue(model.undo().isApplied, "the step is still there for ⌘Z")
+        XCTAssertNotNil(store.record(withID: x))
+    }
+
+    /// The same press when the waiting tick's task went elsewhere: the tick
+    /// fails with nothing to save, and the toast's own step still undoes.
+    func testToastUndoAfterAWaitingTickOfAGoneTaskStillUndoesItsStep() throws {
+        start()
+        let x = try add("X")
+        let y = try add("Y")
+        XCTAssertTrue(model.delete([x]).isApplied)
+        var settled: CommandOutcome?
+        model.completeAcknowledged(y) { settled = $0 }
+        deleteElsewhere(y)
+        toasts.performAction()
+        XCTAssertEqual(settled.map(\.isApplied), false)
+        XCTAssertNotNil(store.record(withID: x), "the toast's Undo restored X")
+        XCTAssertNil(toasts.current, "and its toast went")
+    }
+
+    /// Guard for the family: every Tasks command whose toast offers Undo
+    /// names the step that command recorded. An add first leaves its own
+    /// step (and no toast); each route's toast then undoes that route's
+    /// change and nothing older. On 9a8a172b seven routes (date, day drop,
+    /// tag, duplicate, subtask move, standalone, subtask delete) posted no
+    /// toast, or one naming the add's step.
+    func testEveryUndoToastNamesTheStepItsCommandRecorded() throws {
+        start()
+        let a = try add("Alpha")
+        let kid = try XCTUnwrap(store.create(title: "Kid", parentID: a)).id
+        let b = try add("Beta")
+        let day = DueDay(rawValue: "2026-09-01")!
+
+        func pressUndo(_ route: String, line: UInt = #line) {
+            XCTAssertEqual(toasts.current?.actionTitle, "Undo", "\(route) offers Undo", line: line)
+            XCTAssertTrue(toasts.performAction().isApplied, "\(route)'s Undo applies", line: line)
+            XCTAssertNotNil(store.record(withID: b), "\(route)'s Undo leaves the older add alone", line: line)
+        }
+
+        XCTAssertTrue(model.setDueDay(day, for: [b]).isApplied)
+        pressUndo("date")
+        XCTAssertNil(store.record(withID: b)?.dueDay)
+
+        let drop = TasksDayDrop(key: "", change: .day(day), index: 0, before: nil, after: nil, lineY: 0)
+        XCTAssertTrue(model.moveToDay(b, drop).isApplied)
+        pressUndo("day drop")
+        XCTAssertNil(store.record(withID: b)?.dueDay)
+
+        XCTAssertTrue(model.toggleTag("home", for: [b]).isApplied)
+        pressUndo("tag")
+        XCTAssertEqual(store.record(withID: b)?.tags, [])
+
+        let count = store.tasks.count
+        XCTAssertTrue(model.duplicate([b]).isApplied)
+        XCTAssertEqual(store.tasks.count, count + 1)
+        pressUndo("duplicate")
+        XCTAssertEqual(store.tasks.count, count)
+
+        XCTAssertTrue(model.moveSubtask(kid, toTask: b).isApplied)
+        pressUndo("subtask move")
+        XCTAssertEqual(store.record(withID: kid)?.parentID, a)
+
+        XCTAssertTrue(model.makeStandalone(kid).isApplied)
+        pressUndo("standalone")
+        XCTAssertEqual(store.record(withID: kid)?.parentID, a)
+
+        XCTAssertTrue(model.deleteSubtask(kid).isApplied)
+        pressUndo("subtask delete")
+        XCTAssertEqual(store.record(withID: kid)?.parentID, a)
+    }
+}

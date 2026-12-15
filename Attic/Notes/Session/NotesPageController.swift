@@ -1107,7 +1107,10 @@ final class NotesPageController: ObservableObject {
               let family = try? store.pendingEditRows(review.id), let edit = family.first,
               NotePhysicalFamilyRetention.proposalEligible(family, noteIDs: [edit.noteID]),
               NoteProposalSignature(edit) == review.signature,
-              let tasks = workspaceTaskStore else { return false }
+              let tasks = workspaceTaskStore,
+              // The app's one library: a second one would take over the
+              // stores' command route and tag inventory hooks, then be freed.
+              let library = lifecycleHistoryLibrary else { return false }
         guard session.engine.document() == review.current, session.engine.tags == review.currentTags,
               !session.isImporting, canLeaveComposition(in: session),
               (try? readSet.isCurrent(in: ModelContext(store.container))) == true else {
@@ -1115,7 +1118,7 @@ final class NotesPageController: ObservableObject {
             proposalReviewNotice = "The workspace changed. Review the refreshed operation before applying."
             return false
         }
-        let tools = AgentTaskTools(store: tasks, noteStore: store)
+        let tools = AgentTaskTools(store: tasks, noteStore: store, library: library)
         tools.notesController = { [weak self] in self }
         let call = AgentWorkspaceCall(readSet: readSet, intent: intent, notes: self, resolving: review.signature)
         call.presenter = intent.taskID.flatMap { TaskNotePresenter.open(for: $0) }
@@ -4426,8 +4429,9 @@ extension NotesPageController {
     @discardableResult
     func undoLibraryDurably(expectedStepID: UUID? = nil) async -> Bool {
         await performAfterRecovery {
-            guard expectedStepID == nil || libraryUndoStepID == expectedStepID else { return false }
-            return undoLibrary()
+            // A toast's step, and never the one below it.
+            guard let expectedStepID else { return undoLibrary() }
+            return undoRoute.undoStep(in: .notesLibrary, exactly: expectedStepID) == .applied
         }
     }
     func redoLibraryDurably() async -> Bool { await performAfterRecovery { redoLibrary() } }
