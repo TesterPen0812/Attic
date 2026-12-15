@@ -174,13 +174,199 @@ final class NotesLibraryRowsDesignTests: XCTestCase {
         }
         XCTAssertNil(model.highlightedID)
         XCTAssertEqual(controller.librarySelectionID, id)
-        XCTAssertFalse(handler(try key([])), "plain Return outside search passes through without a keyboard highlight")
-        XCTAssertTrue(opened.isEmpty)
+        XCTAssertTrue(handler(try key([])), "plain Return opens the selected item: no control has the keyboard (AUDIT-N-40)")
+        XCTAssertEqual(opened, [id])
+        opened = []
         XCTAssertTrue(handler(try key(.command)))
         XCTAssertEqual(opened, [id], "⌘Return opens the selected item")
         model.highlightedID = id
         XCTAssertTrue(handler(try key([])), "a keyboard-highlighted row still opens on Return")
         XCTAssertEqual(opened, [id, id])
+    }
+
+    // MARK: AUDIT-N-40: whose Return it is
+
+    /// All notes mounted with a note selected, beside a SwiftUI control and
+    /// an AppKit field, answering its real keys.
+    @MainActor
+    private final class ReturnRig {
+        let model: NotesLibraryModel
+        let window: NSWindow
+        let host: NSHostingView<AnyView>
+        let keys = NotesLibraryKeys()
+        /// A field of the window's own (a rename, say).
+        let field = NSTextField(frame: CGRect(x: 10, y: 10, width: 120, height: 22))
+        private(set) var opened: [UUID] = []
+        private(set) var created: [String] = []
+
+        init(store: NoteStore, controller: NotesPageController, searchFocused: Bool = false, composerOpen: Bool = false,
+             matches: Set<UUID> = []) {
+            model = NotesLibraryModel(search: { _ in matches }, store: store)
+            window = NSWindow(contentRect: CGRect(x: -4000, y: -4000, width: 320, height: 500),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            host = NSHostingView(rootView: AnyView(EmptyView()))
+            let keys = self.keys
+            let view = NotesLibraryView(model: model, controller: controller, store: store,
+                layout: PanelPageLayout(cornerSize: 28, panelSize: CGSize(width: 320, height: 460)),
+                bottomClearance: 0, searchFocused: .constant(searchFocused), searchOpen: .constant(searchFocused),
+                rowCommands: { _ in [] }, libraryCommands: { [] }, onOpen: { [weak self] in self?.opened.append($0) },
+                onDelete: { _ in }, onBack: {}, onCreate: { [weak self] title, _ in self?.created.append(title) }, keys: keys)
+                .environment(\.panelComposer, composerOpen ? PanelComposerRoute(open: { _, _ in }, isOpen: { true }) : nil)
+            host.rootView = AnyView(VStack(spacing: 0) {
+                view.frame(width: 320, height: 460)
+                // `.edit`: takes the keyboard with Full Keyboard Access off too.
+                Text(verbatim: "A control").frame(width: 120, height: 30).focusable(true, interactions: .edit)
+            })
+            window.contentView = host
+            host.addSubview(field)
+            waitForTestOperation("the library listening for its keys") {
+                host.layoutSubtreeIfNeeded()
+                return keys.handler != nil && keys.window === window
+            }
+        }
+
+        func close() { window.contentView = nil; window.close() }
+
+        /// Return, as the library's key monitor gets it. True when the library used it.
+        func pressReturn() throws -> Bool {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                isARepeat: false, keyCode: 36))
+            return try XCTUnwrap(keys.handler)(event)
+        }
+
+        /// The views SwiftUI makes for its focusable controls, outside the AppKit field.
+        var controls: [NSView] {
+            func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+            return host.subviews.flatMap(all).filter {
+                !$0.isDescendant(of: field) && !($0 is NSScrollView) && !($0 is NSClipView) && $0.acceptsFirstResponder
+            }
+        }
+    }
+
+    /// Two notes, the first one selected.
+    private func returnScene() throws -> (selected: UUID, other: UUID, controller: NotesPageController) {
+        let selected = try create("Selected note", "Writing"), other = try create("Other note", "Writing")
+        let controller = self.controller()
+        XCTAssertTrue(controller.open(noteID: selected))
+        XCTAssertTrue(controller.showLibrary())
+        XCTAssertEqual(controller.librarySelectionID, selected)
+        return (selected, other, controller)
+    }
+
+    func testReturnOpensTheSelectedNoteWhileTheKeyboardRestsWithThePage() throws {
+        let (selected, _, controller) = try returnScene()
+        let rig = ReturnRig(store: store, controller: controller)
+        defer { rig.close() }
+        XCTAssertTrue(rig.window.firstResponder === rig.window, "no one has the keyboard")
+        XCTAssertTrue(try rig.pressReturn())
+        XCTAssertTrue(rig.window.makeFirstResponder(rig.host), "the page's own hosting view has it, as in the panel")
+        XCTAssertTrue(try rig.pressReturn())
+        XCTAssertEqual(rig.opened, [selected, selected])
+    }
+
+    func testReturnStaysWithAFocusedControl() throws {
+        let (_, _, controller) = try returnScene()
+        let rig = ReturnRig(store: store, controller: controller)
+        defer { rig.close() }
+        let controls = rig.controls
+        XCTAssertFalse(controls.isEmpty, "SwiftUI's focusable control is a responder of its own")
+        for control in controls {
+            XCTAssertTrue(rig.window.makeFirstResponder(control))
+            guard rig.window.firstResponder === control else { continue }
+            XCTAssertFalse(try rig.pressReturn(), "\(type(of: control)) keeps its Return")
+        }
+        XCTAssertTrue(rig.opened.isEmpty)
+    }
+
+    func testReturnStaysWithAFieldBeingEditedAndWithMarkedText() throws {
+        let (_, _, controller) = try returnScene()
+        let rig = ReturnRig(store: store, controller: controller)
+        defer { rig.close() }
+        XCTAssertTrue(rig.window.makeFirstResponder(rig.field))
+        let editor = try XCTUnwrap(rig.window.firstResponder as? NSTextView, "the field is being edited")
+        XCTAssertFalse(try rig.pressReturn(), "a rename's Return ends the rename")
+        editor.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(editor.hasMarkedText())
+        XCTAssertFalse(try rig.pressReturn(), "Return confirms the composition")
+        XCTAssertTrue(rig.opened.isEmpty)
+    }
+
+    func testReturnStaysWithTheTagBarWhileItHasTheKeyboard() throws {
+        let (selected, _, controller) = try returnScene()
+        let rig = ReturnRig(store: store, controller: controller)
+        defer { rig.close() }
+        let bar = PanelTagBarState()
+        bar.open(cursor: .all)
+        XCTAssertFalse(try rig.pressReturn())
+        XCTAssertTrue(rig.opened.isEmpty)
+        bar.close()
+        XCTAssertTrue(try rig.pressReturn())
+        XCTAssertEqual(rig.opened, [selected])
+    }
+
+    func testReturnStaysWithAnOpenMenuAndAnOpenPopOver() throws {
+        let (_, _, controller) = try returnScene()
+        let rig = ReturnRig(store: store, controller: controller)
+        defer { rig.close() }
+        let ordersFront = AtticGlassMenu.ordersCardsFront
+        AtticGlassMenu.ordersCardsFront = false
+        var used: Bool?
+        AtticGlassMenu.testDriver = { menu in
+            XCTAssertTrue(AtticGlassMenu.current === menu)
+            used = try? rig.pressReturn()
+        }
+        defer { AtticGlassMenu.testDriver = nil; AtticGlassMenu.ordersCardsFront = ordersFront }
+        AtticGlassMenu.popUp([AtticMenuCommand(verbatim: "Options") {}], in: rig.host, placement: .below(rig.field.frame), opener: nil)
+        XCTAssertEqual(used, false, "an open menu's Return chooses its row")
+
+        let popOver = NSPanel(contentRect: CGRect(x: -4000, y: -4000, width: 80, height: 40),
+                              styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        popOver.isReleasedWhenClosed = false
+        AtticTextInput.notePopover(popOver)
+        popOver.orderFront(nil)
+        defer { popOver.close() }
+        XCTAssertTrue(AtticTextInput.isPopoverOpen)
+        XCTAssertFalse(try rig.pressReturn(), "an open pop-over keeps its Return")
+        XCTAssertTrue(rig.opened.isEmpty)
+    }
+
+    func testReturnStaysWithTheOpenComposer() throws {
+        let (_, _, controller) = try returnScene()
+        let rig = ReturnRig(store: store, controller: controller, composerOpen: true)
+        defer { rig.close() }
+        XCTAssertFalse(try rig.pressReturn())
+        XCTAssertTrue(rig.opened.isEmpty)
+    }
+
+    func testReturnInTheSearchFieldKeepsItsMeaning() throws {
+        let (_, other, controller) = try returnScene()
+        let empty = ReturnRig(store: store, controller: controller, searchFocused: true)
+        defer { empty.close() }
+        XCTAssertFalse(try empty.pressReturn(), "an empty search's Return never opens the selected note")
+        empty.model.query = "kyoto"
+        waitForTestOperation("the search that finds nothing") { empty.model.matchedQuery == "kyoto" && empty.model.searchState == .idle }
+        XCTAssertTrue(try empty.pressReturn())
+        XCTAssertEqual(empty.created, ["kyoto"], "Return still makes the note a search without a match names")
+        XCTAssertTrue(empty.opened.isEmpty)
+
+        let found = ReturnRig(store: store, controller: controller, searchFocused: true, matches: [other])
+        defer { found.close() }
+        found.model.query = "other"
+        waitForTestOperation("the search that finds one") { found.model.matchedQuery == "other" && found.model.searchState == .idle }
+        XCTAssertTrue(try found.pressReturn())
+        XCTAssertEqual(found.opened, [other], "the first result wins over the selected note")
+    }
+
+    func testReturnOpensTheArrowsRowBeforeTheSelectedNote() throws {
+        let (_, other, controller) = try returnScene()
+        let rig = ReturnRig(store: store, controller: controller)
+        defer { rig.close() }
+        rig.model.highlightedID = other
+        XCTAssertTrue(try rig.pressReturn())
+        XCTAssertEqual(rig.opened, [other])
     }
 
     // MARK: Thumbnails
