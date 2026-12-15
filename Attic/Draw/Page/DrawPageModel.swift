@@ -882,11 +882,9 @@ final class DrawPageModel: ObservableObject {
     private func writeToPasteboard(_ data: Data) -> Bool {
         let item = NSPasteboardItem()
         guard item.setData(data, forType: NSPasteboard.PasteboardType(DrawStore.clipboardType)) else { return false }
-        let picture = images.pictureSource(of: selectedObjects, on: item)
+        images.promisePicture(of: selectedObjects, on: item)
         pasteboard.clearContents()
-        guard pasteboard.writeObjects([item]) else { return false }
-        if let picture { images.drawPicture(picture, on: pasteboard) }
-        return true
+        return pasteboard.writeObjects([item])
     }
 
     var canPaste: Bool {

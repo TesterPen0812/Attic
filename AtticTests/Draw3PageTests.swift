@@ -1331,8 +1331,8 @@ final class Draw3PageTests: XCTestCase {
         }
         let seen = Seen()
         let drawn = expectation(description: "the picture is drawn without being asked for")
-        DrawImageActions.pictureDrawnForTesting = { onMain in seen.add(onMain); drawn.fulfill() }
-        defer { DrawImageActions.pictureDrawnForTesting = nil }
+        DrawPicturePromise.drawnForTesting = { onMain in seen.add(onMain); drawn.fulfill() }
+        defer { DrawPicturePromise.drawnForTesting = nil }
         let rectangle = DrawObject(frame: DrawFrame(x: 10, y: 10, width: 40, height: 30), content: .shape(.rectangle))
         put(rectangle)
         model.setTool(.select)
@@ -1340,7 +1340,6 @@ final class Draw3PageTests: XCTestCase {
         XCTAssertTrue(model.handleKey(DrawKey(characters: "c", command: true)))
         await fulfillment(of: [drawn], timeout: 5)
         XCTAssertEqual(seen.all, [false], "drawn once, off the main thread")
-        await model.images.lastTask?.value
         let png = try XCTUnwrap(model.pasteboard.pasteboardItems?.first?.data(forType: .png).flatMap(Draw3Images.cgImage))
         let expected = DrawGeometry.bounds(rectangle).insetBy(dx: -DrawExport.margin, dy: -DrawExport.margin)
         XCTAssertEqual(png.width, Int((expected.width * 2).rounded(.up)), "an app that asks gets that picture")
@@ -1366,13 +1365,10 @@ final class Draw3PageTests: XCTestCase {
         model.select([second.id])
         model.copySelection()
         let newest = try XCTUnwrap(model.pasteboard.data(forType: drawType))
-        XCTAssertNil(model.pasteboard.data(forType: .png), "no picture while the older drawing holds the one slot")
-        gate.open()
-        await older?.value
         await model.images.lastTask?.value
         let picture = try XCTUnwrap(model.pasteboard.data(forType: .png), "the newer copy has its picture")
-        let expected = DrawGeometry.bounds(second).insetBy(dx: -DrawExport.margin, dy: -DrawExport.margin)
-        XCTAssertEqual(Draw3Images.cgImage(picture)?.width, Int((expected.width * 2).rounded(.up)), "the newer copy's picture, not the late one")
+        gate.open()
+        await older?.value
         XCTAssertEqual(model.pasteboard.data(forType: drawType), newest)
         XCTAssertEqual(model.pasteboard.data(forType: .png), picture)
 
@@ -1389,100 +1385,6 @@ final class Draw3PageTests: XCTestCase {
         gateTwo.open()
         await pending?.value
         XCTAssertEqual(model.pasteboard.string(forType: .string), "From another app")
-        XCTAssertNil(model.pasteboard.data(forType: drawType))
-    }
-
-    /// ⌘C never waits on its picture: an app reading at once gets Draw's
-    /// objects and no picture; the picture joins the same item when drawn,
-    /// and the change count moves so a clipboard watcher reads again.
-    func testV02ACopyNeverWaitsOnItsPictureAndThePictureJoinsLater() async throws {
-        let gate = Draw3Gate()
-        model.images.copyRenderer = { objects, dark in
-            await gate.wait()
-            return await Task.detached { DrawExport.render(objects, format: .png, dark: dark) }.value
-        }
-        let rectangle = DrawObject(frame: DrawFrame(x: 10, y: 10, width: 40, height: 30), content: .shape(.rectangle))
-        put(rectangle)
-        model.setTool(.select)
-        model.select([rectangle.id])
-        XCTAssertTrue(model.handleKey(DrawKey(characters: "c", command: true)))
-        let ours = model.pasteboard.changeCount
-        let objects = try XCTUnwrap(model.pasteboard.data(forType: drawType), "Draw's objects at once")
-        XCTAssertEqual(model.pasteboard.types, [drawType], "nothing promised that a reader would wait on")
-        XCTAssertNil(model.pasteboard.data(forType: .png), "a reader before the picture gets Draw's objects only")
-        gate.open()
-        await model.images.lastTask?.value
-        let items = model.pasteboard.pasteboardItems ?? []
-        XCTAssertEqual(items.count, 1, "the picture joins the same item")
-        XCTAssertEqual(items.first?.data(forType: drawType), objects, "Draw's objects as they were")
-        XCTAssertEqual(items.first?.types.first, drawType, "Draw's own type stays first")
-        XCTAssertNotNil(items.first?.data(forType: .png).flatMap(Draw3Images.cgImage), "the picture is there once drawn")
-        XCTAssertGreaterThan(model.pasteboard.changeCount, ours, "adding the picture moves the count, so watchers read again")
-    }
-
-    /// Fast copies: one drawing at a time; the newest copy's picture wins
-    /// and a copy overtaken while it waited is never drawn.
-    func testV02FastCopiesDrawOnePictureAtATimeAndOnlyTheNewest() async throws {
-        let count = Draw3RenderCount(), gate = Draw3Gate()
-        let started = expectation(description: "the first drawing started")
-        let a = DrawObject(frame: DrawFrame(x: 0, y: 0, width: 20, height: 20), content: .shape(.rectangle))
-        let b = DrawObject(frame: DrawFrame(x: 100, y: 0, width: 60, height: 20), content: .shape(.ellipse))
-        let c = DrawObject(frame: DrawFrame(x: 200, y: 0, width: 90, height: 20), content: .shape(.rectangle))
-        [a, b, c].forEach(put)
-        model.images.copyRenderer = { objects, dark in
-            count.enter(objects.map(\.id))
-            if objects.map(\.id) == [a.id] { started.fulfill(); await gate.wait() }
-            let png = await Task.detached { DrawExport.render(objects, format: .png, dark: dark) }.value
-            count.leave()
-            return png
-        }
-        model.setTool(.select)
-        model.select([a.id])
-        model.copySelection()
-        await fulfillment(of: [started], timeout: 5)
-        model.select([b.id])
-        model.copySelection()
-        model.select([c.id])
-        model.copySelection()
-        let newest = try XCTUnwrap(model.pasteboard.data(forType: drawType))
-        gate.open()
-        await model.images.lastTask?.value
-        XCTAssertEqual(count.most, 1, "one drawing at a time")
-        XCTAssertEqual(count.drawn, [[a.id], [c.id]], "the copy overtaken while it waited is never drawn")
-        XCTAssertEqual(model.pasteboard.data(forType: drawType), newest)
-        let png = try XCTUnwrap(model.pasteboard.data(forType: .png).flatMap(Draw3Images.cgImage))
-        let expected = DrawGeometry.bounds(c).insetBy(dx: -DrawExport.margin, dy: -DrawExport.margin)
-        XCTAssertEqual(png.width, Int((expected.width * 2).rounded(.up)), "the newest copy's picture")
-    }
-
-    /// Another app writes while a copy's picture waits its turn: that
-    /// picture is never drawn, and the other app's clipboard stays.
-    func testV02APictureWhoseClipboardChangedHandsIsNeverDrawn() async throws {
-        let count = Draw3RenderCount(), gate = Draw3Gate()
-        let started = expectation(description: "the first drawing started")
-        let a = DrawObject(frame: DrawFrame(x: 0, y: 0, width: 20, height: 20), content: .shape(.rectangle))
-        let b = DrawObject(frame: DrawFrame(x: 100, y: 0, width: 60, height: 20), content: .shape(.ellipse))
-        [a, b].forEach(put)
-        model.images.copyRenderer = { objects, dark in
-            count.enter(objects.map(\.id))
-            if objects.map(\.id) == [a.id] { started.fulfill(); await gate.wait() }
-            let png = await Task.detached { DrawExport.render(objects, format: .png, dark: dark) }.value
-            count.leave()
-            return png
-        }
-        model.setTool(.select)
-        model.select([a.id])
-        model.copySelection()
-        await fulfillment(of: [started], timeout: 5)
-        model.select([b.id])
-        model.copySelection()
-        model.pasteboard.clearContents()
-        model.pasteboard.setString("From another app", forType: .string)
-        gate.open()
-        await model.images.lastTask?.value
-        XCTAssertEqual(count.drawn, [[a.id]], "the waiting picture is dropped, not drawn")
-        XCTAssertEqual(model.pasteboard.string(forType: .string), "From another app", "the other app's clipboard is left alone")
-        XCTAssertNil(model.pasteboard.data(forType: .png))
         XCTAssertNil(model.pasteboard.data(forType: drawType))
     }
 
@@ -1797,22 +1699,6 @@ final class Draw3BoardTests: XCTestCase {
 }
 
 /// Holds an async step until the test opens it.
-/// Counts copy drawings: how many run at once, and what each drew.
-@MainActor
-final class Draw3RenderCount {
-    private var now = 0
-    private(set) var most = 0
-    private(set) var drawn: [[UUID]] = []
-
-    func enter(_ ids: [UUID]) {
-        now += 1
-        most = max(most, now)
-        drawn.append(ids)
-    }
-
-    func leave() { now -= 1 }
-}
-
 final class Draw3Gate: @unchecked Sendable {
     private let lock = NSLock()
     private var isOpen = false
