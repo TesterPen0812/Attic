@@ -738,7 +738,20 @@ enum LD {
     private static let env = ProcessInfo.processInfo.environment
     private static let preview = Bundle.main.bundleIdentifier?.hasPrefix("com.taha.Attic.preview.") == true
     nonisolated static let drive = preview && env["ATTIC_LD_DRIVE"] == "1"
-    nonisolated static let probe = preview && env["ATTIC_LD_PROBE"] == "1"
+    nonisolated static let probe: Bool = {
+        let on = preview && env["ATTIC_LD_PROBE"] == "1"
+        // _printChanges writes to stdout: keep it in order with the LD lines.
+        if on { setvbuf(stdout, nil, _IONBF, 0); dup2(2, 1) }
+        return on
+    }()
+    nonisolated(unsafe) static var loading = "?"
+    nonisolated(unsafe) static var access = "?"
+    /// What differs between the rig and a self-driven launch.
+    @MainActor static func context(_ window: NSWindow?) -> String {
+        let m = NSEvent.mouseLocation
+        let inside = window.map { $0.frame.contains(m) } ?? false
+        return "CTX key=\(window?.isKeyWindow ?? false) active=\(NSApp.isActive) pointer=\(Int(m.x)),\(Int(m.y)) pointerInPanel=\(inside) loading=\(loading) access=\(access) ax=\(axReads)"
+    }
     nonisolated static let variant = env["ATTIC_LD_VARIANT"] ?? ""
     nonisolated(unsafe) static var counts: [String: Int] = [:]
     nonisolated(unsafe) static var last: [String: Int] = [:]

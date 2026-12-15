@@ -1934,7 +1934,7 @@ struct AtticTaskRow: View {
             }
         }
         .contentShape(Rectangle())
-        .atticHover { inside in pointer(inside, over: .row) { hovered = $0 } }
+        .atticHover { inside in LD.bump("hover"); pointer(inside, over: .row) { hovered = $0 } }
         .onTapGesture {
             guard isEnabled else { return }
             switch Self.clickRoute(clickCount: Self.currentClickCount, edits: actions.editTitle != nil && capture == nil) {

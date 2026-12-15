@@ -137,6 +137,7 @@ final class CalendarPageModel: ObservableObject {
     /// Asks for calendar access the first time the page appears.
     func pageAppeared() {
         refreshToday()
+        if LD.probe { LD.access = "\(source.accessState)"; LD.log("ACCESS \(source.accessState)") }
         guard !hasRequestedAccess else { return }
         hasRequestedAccess = true
         guard source.accessState == .notDetermined else { return }

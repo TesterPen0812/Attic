@@ -89,6 +89,7 @@ struct CalendarPage: View {
         #endif
         let snapshot = model.snapshot
         let _ = LD.bump("calBody")
+        let _ = LD.probe ? { LD.loading = "\(model.isLoadingEvents)"; LD.log("CALBODY current=\(isCurrent) loading=\(model.isLoadingEvents)"); Self._printChanges() }() : ()
         ZStack(alignment: .top) {
             VStack(spacing: 0) {
                 Color.clear.frame(height: layout.headerBottom)

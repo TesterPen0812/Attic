@@ -272,7 +272,7 @@ final class KeptContentHostingView: NSHostingView<AnyView> {
     func setRoot(_ root: AnyView, laidOut: Bool, under transaction: Transaction) {
         // A hidden root is taken in one pass (`isDrawn`).
         if !isDrawn { holdsLayout = false }
-        if LD.probe, ldCalendar { LD.bump("root"); LD.log("ROOT calendar drawn=\(isDrawn) interactive=\(isInteractive) animated=\(transaction.animation != nil)") }
+        if LD.probe, ldCalendar { LD.bump("root"); LD.log("ROOT calendar drawn=\(isDrawn) interactive=\(isInteractive) animated=\(transaction.animation != nil) " + LD.context(window)) }
         withTransaction(transaction) {
             rootView = root
             if laidOut, window != nil {
